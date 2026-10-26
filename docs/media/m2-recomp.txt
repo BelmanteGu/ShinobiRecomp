@@ -1,0 +1,11 @@
+# M2 recompile - 2026-10-26T20:18:12Z
+$ python -m recomp nso/sdk ... --landing-pads
+analysis: 39764 functions, 625 jump tables (4.8s)
+landing pads: 1521
+done: 128 files, handled 1550274, unhandled 0 (61s)
+$ python -m recomp nso/main ... --landing-pads
+analysis: 232590 functions, 2390 jump tables (114.1s)
+landing pads: 56991
+done: 1304 files, handled 16121085, unhandled 0 (487s)
+1.4G	private/shinobi/gen/main
+138M	private/shinobi/gen/sdk

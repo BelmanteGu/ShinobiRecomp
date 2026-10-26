@@ -4,17 +4,17 @@
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
-REFS=(SuperMarioWonderRecomp CastlevaniaRecomp)
-OWNER="BelmanteGu"
+REFS=(BelmanteGu/SuperMarioWonderRecomp BelmanteGu/CastlevaniaRecomp peiikai/LASRecomp)
 
 mkdir -p reference
-for name in "${REFS[@]}"; do
+for slug in "${REFS[@]}"; do
+  name="${slug#*/}"
   dir="reference/$name"
   if [ -d "$dir/.git" ]; then
     git -C "$dir" fetch -q origin
     git -C "$dir" merge -q --ff-only "origin/$(git -C "$dir" symbolic-ref --short HEAD)"
   else
-    gh repo clone "$OWNER/$name" "$dir" -- -q
+    gh repo clone "$slug" "$dir" -- -q
   fi
   printf '%-24s %s\n' "$name" "$(git -C "$dir" log -1 --format='%h %cs %s' | cut -c1-80)"
 done

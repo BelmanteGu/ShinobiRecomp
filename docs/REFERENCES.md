@@ -8,6 +8,7 @@ is translated to C++ ahead of time, NVN calls are implemented on Vulkan, and no 
 |-----------|------|-----------|
 | Super Mario Bros. Wonder Recomp | `BelmanteGu/SuperMarioWonderRecomp` (private, newest; upstream `BluetufieBugado/SuperMarioWonderRecomp`, MIT) | Main model: macOS/Linux/Windows/Android pipeline, NVN-on-Vulkan replay, Android notes |
 | Castlevania Recomp | `BelmanteGu/CastlevaniaRecomp` (private) | Second model: Android crash fixes, il2cpp-based game, shared runtime layout |
+| LAS Recomp | `peiikai/LASRecomp` (public, MIT, 1.8k stars) | Link's Awakening recomp for macOS/Windows/Linux. Not Unity, but same method. Useful: `runtime/nvn/maxwell/translate.c` (Maxwell to MSL/GLSL in C, no .NET), `runtime/nvn/shader_prep.c` (shaders built ahead of play), Metal backend (`metal.m`), MetalFX/FSR, AppImage packaging |
 
 Snapshot taken when this repo was created (2026-10-26):
 
