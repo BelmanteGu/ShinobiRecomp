@@ -1,0 +1,20 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+
+jobs:
+  rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 700-line cap (rule 2)
+        run: tools/check_line_limit.sh 700
+      - name: No game content tracked (rule 7)
+        run: |
+          bad=$(git ls-files | grep -Ei '\.(nsp|xci|nca|keys)$|^private/' || true)
+          if [ -n "$bad" ]; then echo "Forbidden files:"; echo "$bad"; exit 1; fi
+          echo "OK: no game content tracked"
