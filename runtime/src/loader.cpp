@@ -200,6 +200,49 @@ void call(CPU& c, uint64_t t) {
         t_missing_name = prev;
         return;
     }
+    if (std::getenv("NX_TRACE_UNHANDLED")) {  // a call through a bad pointer: the registers and what x0/x8 point at
+        for (int k = 0; k < 31; k += 4)
+            log("x%-2d %016llx %016llx %016llx %016llx", k, (unsigned long long)c.x[k], (unsigned long long)c.x[k + 1],
+                (unsigned long long)(k + 2 < 31 ? c.x[k + 2] : 0), (unsigned long long)(k + 3 < 31 ? c.x[k + 3] : 0));
+        auto readable = [](uint64_t a) { return a >= 0x100000000ull && a < 0x7000000000ull; };
+        for (int reg : {0, 8, 19}) {
+            uint64_t a = c.x[reg];
+            if (!readable(a)) continue;
+            for (uint64_t o = 0; o < 0x40; o += 0x20)
+                log("x%d+%llx: %016llx %016llx %016llx %016llx", reg, (unsigned long long)o,
+                    (unsigned long long)ld<uint64_t>(a + o), (unsigned long long)ld<uint64_t>(a + o + 8),
+                    (unsigned long long)ld<uint64_t>(a + o + 16), (unsigned long long)ld<uint64_t>(a + o + 24));
+        }
+        for (int reg : {0, 19}) {  // il2cpp class name of the object (klass word with bit 0 cleared)
+            uint64_t a = c.x[reg];
+            if (!readable(a)) continue;
+            uint64_t k = ld<uint64_t>(a) & ~1ull;
+            if (!readable(k)) continue;
+            uint64_t nm = ld<uint64_t>(k + 0x10), ns = ld<uint64_t>(k + 0x18);
+            log("x%d: klass %llx (word %llx) class %s.%s", reg, (unsigned long long)k,
+                (unsigned long long)ld<uint64_t>(a), readable(ns) ? reinterpret_cast<const char*>(ns) : "?",
+                readable(nm) ? reinterpret_cast<const char*>(nm) : "?");
+        }
+        {  // klass-looking words near x0 (heap neighbours): are they all odd?
+            uint64_t a0 = c.x[0] & ~0xfffull;
+            int odd = 0, even = 0;
+            std::string sample;
+            for (uint64_t o = 0; o < 0x4000; o += 16) {
+                uint64_t v = ld<uint64_t>(a0 + o);
+                if (v >= 0x641000000ull && v < 0x643100000ull) {
+                    (v & 1 ? odd : even)++;
+                    if (sample.size() < 400 && ((odd + even) % 5 == 1)) {
+                        char b[40];
+                        std::snprintf(b, sizeof b, " %llx", (unsigned long long)v);
+                        sample += b;
+                    }
+                }
+            }
+            log("heap near x0 (%llx..+0x4000): klass-like words odd %d even %d:%s", (unsigned long long)a0, odd, even,
+                sample.c_str());
+        }
+        backtrace(c);
+    }
     fatal("call to %llx (%s), lr %s", (unsigned long long)t, describe(t).c_str(), describe(c.x[30]).c_str());
 }
 

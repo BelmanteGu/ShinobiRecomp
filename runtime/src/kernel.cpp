@@ -690,6 +690,13 @@ void svc(CPU& c, uint32_t imm, uint64_t pc) {
             vm_set(c.x[0], c.x[1], c.x[0] - kAliasBase < kAliasSize ? kMemFree : kMemInaccessible, 0);
             break;
         case 0x32:  // SetThreadActivity(handle, activity): host threads cannot be stopped asynchronously; report success
+            if (std::getenv("NX_TRACE_UNHANDLED")) {  // who stops the world (a collection), first few times
+                static std::atomic<int> shown{0};
+                if (shown++ < 3) {
+                    log("svc 0x32 SetThreadActivity(%llx, %llu)", (unsigned long long)c.x[0], (unsigned long long)c.x[1]);
+                    backtrace(c);
+                }
+            }
             break;
         case 0x33:  // GetThreadContext3(out ThreadContext*, handle): an all-zero context (sp 0), never stale stack bytes
             if (c.x[0]) std::memset(reinterpret_cast<void*>(c.x[0]), 0, 0x320);
