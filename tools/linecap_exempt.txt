@@ -1,0 +1,8 @@
+runtime/src/vk_gen.cpp
+runtime/src/vk_gen.h
+runtime/src/nvn/nvn_aa_spirv.inc
+runtime/src/nvn/nvn_objects.cpp
+runtime/src/nvn/nvn_vk.cpp
+runtime/src/nvn/nvn_pipeline.cpp
+runtime/src/kernel.cpp
+runtime/src/platform_android.cpp
