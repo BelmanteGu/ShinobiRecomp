@@ -11,6 +11,12 @@ Switch, NVN on Vulkan. Game-specific code is only `games/shinobi/`.
 | `games/shinobi/game.cpp` | title ID `010046701B488000`, 16 MiB system resource size (from `main.npdm`), Boehm GC off |
 | `nx::game::is_castlevania()` is now `is_unity()` | the Unity-on-Switch behaviours (sRGB swapchain, persistent targets, buffer copy) apply to Shinobi too |
 | `NX_GAME` defaults to `shinobi` | single game repo |
+| `platform_mac.cpp` `decommit` makes edge pages writable before zeroing | the guest frees whole address regions it never mapped; zeroing a `PROT_NONE` page was a SIGBUS |
+| `games/shinobi/managed_exceptions.cpp` | guest unwinder for IL2CPP exceptions (main generated with `--landing-pads`) |
+| `kernel.cpp`: svc 0x32/0x33 | thread activity and context: success and a zeroed context, never stale stack |
+| `hle_audio.cpp`: `OpenAudioOut` | Unity opens its output by name |
+| `games/shinobi/debug_hooks.cpp` | `getenv` tracing (`NX_TRACE_GETENV`) and a `WaitSystemEvent` that tolerates finalized events |
+| Debug switches | `NX_TRACE_UNHANDLED` (backtrace of unhandled svc / Break), `NX_DUMP_ADDR`, `NX_WATCH_BYTE`, `NX_TRACE_DECOMMIT` |
 
 ## Build steps (macOS, Apple Silicon, headless)
 
