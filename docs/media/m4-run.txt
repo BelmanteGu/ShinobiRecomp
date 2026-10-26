@@ -1,0 +1,18 @@
+# M4 first native frame - 2026-10-26T21:29:26Z
+Host: Apple M1 (arm64), headless (NX_HEADLESS=1 NX_MUTE=1), MoltenVK, no window, no audio
+$ NX_DUMP_FRAMES=20 NX_HEADLESS=1 NX_MUTE=1 private/shinobi/build/shinobi
+loaded main at 300000000 (232590 functions, 341974 relocs)
+loaded sdk at 310000000 (39764 functions, 33661 relocs)
+linked: 203 to HLE, 21397 across modules, 29 unresolved
+exceptions: guest unwinder (main: 56991 landing pads, sdk: 1521)
+entering nnMain
+nvn: window 70dae5860: 3 textures (3 active), present interval 1
+nvn: window crop 0,0 1920x1080
+nvn: window crop 0,0 1280x720
+nvn: window crop 0,0 1920x1080
+nvn: window crop 0,0 1280x720
+audio: OpenAudioOut event 642e20c40 state byte 2 (attach 310133120)
+nvn/vk: per frame over 60: 0.0 fps, 1.0 submits, replay 0.22 ms, submit (encode) 0.28 ms, fence wait 0.00 ms, other 0.42 ms, present 1.40 ms, upload 0.02 MB
+
+shaders translated:       21 (no .spv misses in the run: 0)
+frames dumped:       25
