@@ -1,0 +1,19 @@
+# bootstrap check - 2026-10-26T19:55:40Z
+$ tools/check_line_limit.sh
+OK: no file above 700 lines
+
+$ tools/ref_sync.sh
+SuperMarioWonderRecomp   79c6031 2026-10-22 Merge pull request #23 from RonyNjr/mac-local-multiplayer
+CastlevaniaRecomp        4b5fe76 2026-10-16 Android crash fix: deferred CopyBufferToTexture sources are r
+
+$ git ls-files
+.gitignore
+README.md
+
+$ git status --ignored (reference/ + NSP)
+?? reference/
+!! SHINOBI-Art-of-Vengeance-Switch-(DLC).NSP/
+!! SHINOBI-Art-of-Vengeance-Switch-BASE-GAME.NSP/
+!! SHINOBI-Art-of-Vengeance-Switch-Update-1.01.NSP/
+!! reference/CastlevaniaRecomp/
+!! reference/SuperMarioWonderRecomp/
