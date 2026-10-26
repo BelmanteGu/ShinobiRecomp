@@ -503,6 +503,13 @@ static void svc_impl(CPU& c, uint32_t imm, uint64_t pc) {
             auto t = new_thread(c.x[1], c.x[2], c.x[3], int(c.x[4]), int32_t(c.x[5]));
             c.x[1] = t->handle;
             if (g_trace) log("CreateThread %s handle %x", describe(t->entry).c_str(), t->handle);
+            {   // how many, and which function they run (ThreadType+0x68 holds the user function)
+                static std::atomic<uint64_t> created{0};
+                uint64_t n = ++created;
+                if (n <= 3 || n % 500 == 0)
+                    log("CreateThread #%llu: user function %s (from %s)", (unsigned long long)n,
+                        describe(ld<uint64_t>(c.x[2] + 0x68)).c_str(), describe(c.x[30]).c_str());
+            }
             break;
         }
         case 0x09: {  // StartThread(handle)
@@ -746,7 +753,15 @@ void suspend_point() {
     KThread* t = t_self;
     if (!t) return;
     t->susp_ack = true;
-    while (t->susp_req.load(std::memory_order_acquire)) plat::sleep_ns(50'000);
+    uint64_t t0 = plat::monotonic_ns();
+    while (t->susp_req.load(std::memory_order_acquire)) {
+        plat::sleep_ns(50'000);
+        if (plat::monotonic_ns() - t0 > 2'000'000'000ull) {  // a pause that was never resumed
+            log("stop-the-world: thread %llx parked for over 2 s (host depth %d)", (unsigned long long)t->id,
+                t->host_depth.load());
+            t0 = plat::monotonic_ns();
+        }
+    }
     t->susp_ack = false;
 }
 
@@ -783,6 +798,16 @@ static void install_suspend_signal() {
 // one that is inside the kernel (blocked) parks on its way out.
 static void set_thread_activity(CPU& c) {
     install_suspend_signal();
+    static std::atomic<uint64_t> calls{0}, ns{0};
+    uint64_t t0 = plat::monotonic_ns();
+    struct Count {
+        uint64_t t0;
+        ~Count() {
+            uint64_t n = ++calls;
+            ns += plat::monotonic_ns() - t0;
+            if (n % 500 == 0) log("stop-the-world: %llu thread-activity calls, %llu ms spent", (unsigned long long)n, (unsigned long long)(ns.load() / 1000000));
+        }
+    } count{t0};
     auto t = std::dynamic_pointer_cast<KThread>(handle_get(uint32_t(c.x[0])));
     if (!t || t.get() == t_self) return;
     if (c.x[1] == 0) {

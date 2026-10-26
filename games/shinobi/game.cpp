@@ -80,7 +80,13 @@ static void gc_install_abort() {
 // The GC stays off (GC_DONT_GC) as in the Castlevania port: a collection needs stop-the-world thread suspension the
 // runtime does not give it. NX_GC=1 lets it run.
 void game::after_init() {
-    if (!std::getenv("NX_GC")) set_guest_env("GC_DONT_GC", "1");
+    if (!std::getenv("NX_GC")) {
+        set_guest_env("GC_DONT_GC", "1");
+        // Collections never run (see above), so the heap only grows: start it big and grow it in large steps instead of
+        // trying to collect at every allocation that finds the free lists empty.
+        set_guest_env("GC_INITIAL_HEAP_SIZE", std::getenv("NX_GC_HEAP") ? std::getenv("NX_GC_HEAP") : "1073741824");
+        set_guest_env("GC_FREE_SPACE_DIVISOR", "1");
+    }
     shinobi_eh_install();
     if (!std::getenv("NX_GC")) {
         std::thread(gc_guard).detach();

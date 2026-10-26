@@ -148,7 +148,9 @@ static void dump_threads() {
             if (next <= fp) break;
             fp = next;
         }
-        log("threads: %llx %s", (unsigned long long)t->id, chain.c_str());
+        log("threads: %llx %s [wait addr %llx key %llx mutex %llx tag %u]", (unsigned long long)t->id, chain.c_str(),
+            (unsigned long long)t->wait_addr, (unsigned long long)t->wait_key, (unsigned long long)t->wait_mutex,
+            t->wait_tag);
     }
 }
 
