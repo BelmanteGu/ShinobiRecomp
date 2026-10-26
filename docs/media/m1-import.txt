@@ -1,0 +1,44 @@
+# M1 import - 2026-10-26T20:04:39Z
+$ nximport --exefs --out private/shinobi <keys> base.nsp update.nsp
+
+keys: 231 named keys, 19 title keys (values are never shown)
+
+found program 343bcbd2c9b1e98bec25c22b43f336c0.nca in SHINOBI Art of Vengeance [010046701B488000] [v0].nsp: title 010046701B488000
+  section 0: PFS0, encryption 3, 46.5 MiB
+  section 1: RomFS, encryption 3, sparse, 6116.9 MiB
+  section 2: PFS0, encryption 1, 0.1 MiB
+found program 73af6f28decb6f4ea48520ebe22d8643.nca in SHINOBI Art of Vengeance [010046701B488800] [v65536]Update 1.01.nsp: title 010046701B488000
+  section 0: PFS0, encryption 3, 48.7 MiB
+  section 1: RomFS, encryption 4, patch, 4239.4 MiB
+title 010046701B488000: base 343bcbd2c9b1e98bec25c22b43f336c0.nca in SHINOBI Art of Vengeance [010046701B488000] [v0].nsp (sparse), update 73af6f28decb6f4ea4852
+update program 73af6f28decb6f4ea48520ebe22d8643.nca (title 010046701B488000)
+
+exefs: analysis/main.bin (83944744 bytes)
+exefs: analysis/main.npdm (1604 bytes)
+exefs: analysis/sdk.bin (11828768 bytes)
+exefs: analysis/subsdk0.bin (5667699 bytes)
+romfs: 640 files, 18 folders, 6.40 GB (6.40 GB still to write)
+
+
+import complete: 640 RomFS files, 6.40 GB
+OK after 84.8 s
+[   84.8s] done   100.00%     6402.3 MB  Data/sharedassets0.assets.resS                              
+import complete: 640 RomFS files, 6.40 GB
+OK after 84.8 s
+
+private/shinobi/analysis:
+total 198144
+drwxr-xr-x  6 volan  staff       192 Oct 26 16:02 .
+drwxr-xr-x  6 volan  staff       192 Oct 26 16:02 ..
+-rw-r--r--  1 volan  staff  83944744 Oct 26 16:02 main.bin
+-rw-r--r--  1 volan  staff      1604 Oct 26 16:02 main.npdm
+-rw-r--r--  1 volan  staff  11828768 Oct 26 16:02 sdk.bin
+-rw-r--r--  1 volan  staff   5667699 Oct 26 16:02 subsdk0.bin
+
+private/shinobi/exefs:
+total 99640
+drwxr-xr-x  5 volan  staff       160 Oct 26 16:02 .
+drwxr-xr-x  6 volan  staff       192 Oct 26 16:02 ..
+-rw-r--r--  1 volan  staff  41616881 Oct 26 16:02 main
+-rw-r--r--  1 volan  staff   5976950 Oct 26 16:02 sdk
+-rw-r--r--  1 volan  staff   3415764 Oct 26 16:02 subsdk0
