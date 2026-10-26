@@ -90,6 +90,7 @@ bool write_watch_add(uint64_t addr, uint64_t size);
 void write_watch_remove(uint64_t addr);
 bool write_watch_take(uint64_t addr);
 bool write_watch_fault(void* at);
+void debug_watch(uint64_t addr, uint64_t len);  // debug: report every store into [addr, addr+len) (write_watch.cpp)
 // NX_HEADLESS=1: no visible window (it is created hidden) and nothing presented; frames still render and
 // NX_DUMP_FRAMES still writes them. For unattended test runs.
 bool headless();

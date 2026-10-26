@@ -11,6 +11,7 @@
 
 #include <nx/runtime.h>
 
+#include "kernel.h"
 #include "platform.h"
 
 namespace nx {
@@ -196,7 +197,10 @@ void call(CPU& c, uint64_t t) {
         }
         const char* prev = t_missing_name;
         t_missing_name = th.name.c_str();
-        th.fn(c);
+        {
+            HostScope scope;  // a stop-the-world request is honoured when this call returns (kernel.cpp)
+            th.fn(c);
+        }
         t_missing_name = prev;
         return;
     }
@@ -236,6 +240,31 @@ void call(CPU& c, uint64_t t) {
                         std::snprintf(b, sizeof b, " %llx", (unsigned long long)v);
                         sample += b;
                     }
+                }
+            }
+            for (uint64_t o = 0x800; o < 0x1000; o += 16) {  // every klass-like word in the same page, odd or even
+                uint64_t v = ld<uint64_t>(a0 + o);
+                if (v >= 0x641000000ull && v < 0x643100000ull) {
+                    log("page obj %llx: word %llx [+8] %llx", (unsigned long long)(a0 + o), (unsigned long long)v,
+                        (unsigned long long)ld<uint64_t>(a0 + o + 8));
+                }
+            }
+            for (uint64_t o = 0; o < 0x4000; o += 16) {  // each odd klass word: class name and the next words
+                uint64_t v = ld<uint64_t>(a0 + o);
+                if (!(v >= 0x641000000ull && v < 0x643100000ull && (v & 1))) continue;
+                uint64_t k = v & ~1ull, nm = ld<uint64_t>(k + 0x10), ns = ld<uint64_t>(k + 0x18);
+                log("odd klass obj %llx: %s.%s  [+8] %llx [+10] %llx [+18] %llx", (unsigned long long)(a0 + o),
+                    readable(ns) ? reinterpret_cast<const char*>(ns) : "?",
+                    readable(nm) ? reinterpret_cast<const char*>(nm) : "?", (unsigned long long)ld<uint64_t>(a0 + o + 8),
+                    (unsigned long long)ld<uint64_t>(a0 + o + 16), (unsigned long long)ld<uint64_t>(a0 + o + 24));
+            }
+            {  // where does main's data hold this object's klass (odd or even)? the static TypeInfo variable
+                uint64_t kw = ld<uint64_t>(c.x[0]), ke = kw & ~1ull;
+                for (uint64_t a = 0x300000000ull + 0x4d00000ull; a < 0x300000000ull + 0x5a00000ull; a += 8) {
+                    uint64_t v = ld<uint64_t>(a);
+                    if (v == kw || v == ke)
+                        log("main data %llx (main+%llx) holds %llx", (unsigned long long)a,
+                            (unsigned long long)(a - 0x300000000ull), (unsigned long long)v);
                 }
             }
             log("heap near x0 (%llx..+0x4000): klass-like words odd %d even %d:%s", (unsigned long long)a0, odd, even,

@@ -10,9 +10,14 @@
 // read-only page fails the syscall instead (EFAULT), so it is kept to textures, and dropped with them. POSIX only;
 // elsewhere (and with NX_WRITE_WATCH=0) write_watch_add fails and callers hash as before.
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <cstdint>
 #include <cstdlib>
 
+#include <nx/runtime.h>
+
+#include "kernel.h"
 #include "platform.h"
 
 #if !defined(_WIN32)
@@ -82,8 +87,39 @@ bool write_watch_take(uint64_t addr) {
     return true;
 }
 
+// Debug watch (games/shinobi/gc_hook.cpp, NX_TRACE_ALLOC): who writes the first bytes of one object. The page is kept
+// read-only; every store into it faults here, stores inside [g_dw_lo, g_dw_hi) are reported with every guest thread's
+// call chain, the page is opened for the retry and closed again a moment later by a helper thread.
+std::atomic<uint64_t> g_dw_lo{0}, g_dw_hi{0};
+
+void debug_watch(uint64_t addr, uint64_t len) {
+    g_dw_lo = addr, g_dw_hi = addr + len;
+    mprotect(reinterpret_cast<void*>(addr & ~(page_size() - 1)), page_size(), PROT_READ);
+}
+
+static bool debug_watch_fault(uint64_t a) {
+    uint64_t lo = g_dw_lo.load();
+    if (!lo || (a & ~(page_size() - 1)) != (lo & ~(page_size() - 1))) return false;
+    if (a >= lo && a < g_dw_hi.load()) {
+        static std::atomic<int> shown{0};
+        if (shown++ < 6) {
+            nx::log("dwatch: store at %llx (value now %llx)", (unsigned long long)a,
+                    (unsigned long long)nx::ld<uint64_t>(lo));
+            nx::dump_guest_threads();
+        }
+    }
+    uint64_t page = a & ~(page_size() - 1);
+    mprotect(reinterpret_cast<void*>(page), page_size(), PROT_READ | PROT_WRITE);
+    std::thread([page] {
+        std::this_thread::sleep_for(std::chrono::microseconds(30));
+        if (g_dw_lo.load()) mprotect(reinterpret_cast<void*>(page), page_size(), PROT_READ);
+    }).detach();
+    return true;
+}
+
 bool write_watch_fault(void* at) {
     uint64_t a = reinterpret_cast<uint64_t>(at);
+    if (g_dw_lo.load() && debug_watch_fault(a)) return true;
     bool hit = false;
     for (Watch& w : g_watches)
         if (w.addr && a >= w.begin && a < w.end) w.written = true, hit = true;
@@ -91,6 +127,7 @@ bool write_watch_fault(void* at) {
     return hit;
 }
 #else
+void debug_watch(uint64_t, uint64_t) {}
 bool write_watch_add(uint64_t, uint64_t) { return false; }
 void write_watch_remove(uint64_t) {}
 bool write_watch_take(uint64_t) { return true; }

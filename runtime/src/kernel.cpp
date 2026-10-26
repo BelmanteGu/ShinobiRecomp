@@ -1,5 +1,7 @@
 // A small Horizon kernel: handles, threads, synchronization (mutex/condvar/address arbitration), events,
 // memory and GetInfo. Services (IPC) live in ipc.cpp.
+#include <pthread.h>
+#include <signal.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -391,6 +393,9 @@ static void thread_main(void* p) {
     KThread* t = static_cast<KThread*>(p);
     t_self = t;
     t->host_tid = plat::current_thread_id();
+#if !defined(_WIN32)
+    t->pt = uint64_t(reinterpret_cast<uintptr_t>(pthread_self()));
+#endif
     char name[16];
     std::snprintf(name, sizeof name, "g%llx", (unsigned long long)t->id);
     plat::set_thread_name(name);
@@ -431,6 +436,9 @@ uint32_t create_main_thread(uint64_t stack_size) {
     t->started = true;
     t_self = t.get();
     t->host_tid = plat::current_thread_id();
+#if !defined(_WIN32)
+    t->pt = uint64_t(reinterpret_cast<uintptr_t>(pthread_self()));
+#endif
     return t->handle;
 }
 
@@ -448,7 +456,7 @@ static void write_meminfo(uint64_t p, const VmInfo& v) {
     st<uint32_t>(p + 36, 0);
 }
 
-void svc(CPU& c, uint32_t imm, uint64_t pc) {
+static void svc_impl(CPU& c, uint32_t imm, uint64_t pc) {
     if (g_trace) log("svc %#x from %s", imm, describe(pc).c_str());
     uint32_t rc = 0;
     switch (imm) {
@@ -689,15 +697,6 @@ void svc(CPU& c, uint32_t imm, uint64_t pc) {
             decommit(c.x[0], c.x[1]);
             vm_set(c.x[0], c.x[1], c.x[0] - kAliasBase < kAliasSize ? kMemFree : kMemInaccessible, 0);
             break;
-        case 0x32:  // SetThreadActivity(handle, activity): host threads cannot be stopped asynchronously; report success
-            if (std::getenv("NX_TRACE_UNHANDLED")) {  // who stops the world (a collection), first few times
-                static std::atomic<int> shown{0};
-                if (shown++ < 3) {
-                    log("svc 0x32 SetThreadActivity(%llx, %llu)", (unsigned long long)c.x[0], (unsigned long long)c.x[1]);
-                    backtrace(c);
-                }
-            }
-            break;
         case 0x33:  // GetThreadContext3(out ThreadContext*, handle): an all-zero context (sp 0), never stale stack bytes
             if (c.x[0]) std::memset(reinterpret_cast<void*>(c.x[0]), 0, 0x320);
             break;
@@ -734,6 +733,80 @@ void svc(CPU& c, uint32_t imm, uint64_t pc) {
             rc = 0;
     }
     c.x[0] = rc;
+}
+
+// ---- stop-the-world ---------------------------------------------------------------------------------------------
+// The Unity player stops every other thread (nn::os::SuspendThread, svc 0x32) while it walks the managed heap
+// (IL2CPP liveness: it marks objects by setting bit 0 of their klass word and clears the bits afterwards) and the
+// stock collector. Host threads cannot be stopped from outside, so the stopper sends SIGUSR2: the handler parks a
+// thread that is running guest code (host_depth 0); a thread inside the kernel or an HLE call is not touched and
+// parks when that call returns (HostScope). Threads blocked in a wait are therefore stopped as soon as they wake.
+
+void suspend_point() {
+    KThread* t = t_self;
+    if (!t) return;
+    t->susp_ack = true;
+    while (t->susp_req.load(std::memory_order_acquire)) plat::sleep_ns(50'000);
+    t->susp_ack = false;
+}
+
+HostScope::HostScope() : t(t_self) {
+    if (t) t->host_depth.fetch_add(1);
+}
+HostScope::~HostScope() {
+    if (!t) return;
+    t->host_depth.fetch_sub(1);
+    if (t->susp_req.load(std::memory_order_acquire) && t->host_depth.load() == 0) suspend_point();
+}
+
+#if !defined(_WIN32)
+static void suspend_signal(int) {
+    KThread* t = t_self;
+    if (t && t->susp_req.load(std::memory_order_acquire) && t->host_depth.load() == 0) suspend_point();
+}
+#endif
+
+static void install_suspend_signal() {
+#if !defined(_WIN32)
+    static std::once_flag once;
+    std::call_once(once, [] {
+        struct sigaction sa{};
+        sa.sa_handler = suspend_signal;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESTART;
+        sigaction(SIGUSR2, &sa, nullptr);
+    });
+#endif
+}
+
+// svcSetThreadActivity(handle, activity): 1 pauses the thread, 0 resumes it. Waits a few ms for the thread to park;
+// one that is inside the kernel (blocked) parks on its way out.
+static void set_thread_activity(CPU& c) {
+    install_suspend_signal();
+    auto t = std::dynamic_pointer_cast<KThread>(handle_get(uint32_t(c.x[0])));
+    if (!t || t.get() == t_self) return;
+    if (c.x[1] == 0) {
+        t->susp_req.store(0, std::memory_order_release);
+        return;
+    }
+    t->susp_req.store(1, std::memory_order_release);
+#if !defined(_WIN32)
+    if (t->started && !t->exited && t->pt && t->host_depth.load() == 0)
+        pthread_kill(reinterpret_cast<pthread_t>(uintptr_t(t->pt)), SIGUSR2);
+#endif
+    for (int i = 0; i < 100 && !t->susp_ack.load() && !t->exited && t->host_depth.load() == 0; i++)
+        plat::sleep_ns(30'000);
+}
+
+void svc(CPU& c, uint32_t imm, uint64_t pc) {
+    install_suspend_signal();
+    HostScope scope;
+    if (imm == 0x32) {
+        set_thread_activity(c);
+        c.x[0] = 0;
+        return;
+    }
+    svc_impl(c, imm, pc);
 }
 
 }  // namespace nx
