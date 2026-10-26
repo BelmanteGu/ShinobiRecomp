@@ -1,0 +1,22 @@
+# Game files, keys and anything derived from them never enter git
+SHINOBI-*/
+*.nsp
+*.NSP
+*.xci
+*.nca
+*.keys
+prod.keys
+title.keys
+private/
+
+# Reference clones (see reference/README.md and tools/ref_sync.sh)
+reference/*
+!reference/README.md
+
+# Local tooling
+.forgeview/
+.flowforge/
+.DS_Store
+build/
+out/
+*.log
