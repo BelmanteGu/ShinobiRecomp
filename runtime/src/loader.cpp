@@ -1,4 +1,5 @@
 // Module loader and dynamic linker (what rtld does on Horizon), indirect-call dispatch and HLE thunks.
+#include <atomic>
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
@@ -13,6 +14,7 @@
 #include "platform.h"
 
 namespace nx {
+std::atomic<bool> g_watch_armed{false};  // set once the watched address is mapped (hle_audio.cpp, debug aid)
 
 bool g_trace = false;
 std::atomic<uint64_t> g_frame{0};
@@ -181,7 +183,17 @@ void call(CPU& c, uint64_t t) {
     uint64_t off = t - kThunkBase;
     if (off < kThunkSize && off / 16 < g_thunks.size()) {
         const Thunk& th = g_thunks[off / 16];
-        if (g_trace) log("hle %s", th.name.c_str());
+        if (g_trace) {
+            static const uint64_t watch = [] {  // NX_WATCH_BYTE=<hex>: that guest byte is printed with every HLE call
+                const char* e = std::getenv("NX_WATCH_BYTE");
+                return e ? std::strtoull(e, nullptr, 16) : 0ull;
+            }();
+            if (watch && g_watch_armed.load())
+                log("hle %s [%llx]=%02x lr %s", th.name.c_str(), (unsigned long long)watch,
+                    unsigned(*reinterpret_cast<volatile uint8_t*>(watch)), describe(c.x[30]).c_str());
+            else
+                log("hle %s", th.name.c_str());
+        }
         const char* prev = t_missing_name;
         t_missing_name = th.name.c_str();
         th.fn(c);

@@ -115,13 +115,21 @@ bool commit(uint64_t addr, uint64_t size) {
 // released; the freed part of a shared one is zeroed, which is what the guest would see if it maps it again.
 void decommit(uint64_t addr, uint64_t size) {
     uint64_t page = uint64_t(getpagesize());
+    // The guest may unmap a range whose edge pages it never mapped (nn::os VAMM frees whole address regions): zeroing
+    // a PROT_NONE page would fault (SIGBUS, Shinobi), so the host page is made writable first.
+    auto zero = [&](uint64_t a, uint64_t n) {
+        if (!n) return;
+        uint64_t pa = a & ~(page - 1), pe = (a + n + page - 1) & ~(page - 1);
+        mprotect(reinterpret_cast<void*>(pa), pe - pa, PROT_READ | PROT_WRITE);
+        std::memset(reinterpret_cast<void*>(a), 0, n);
+    };
     uint64_t lo = (addr + page - 1) & ~(page - 1), hi = (addr + size) & ~(page - 1);
     if (lo >= hi) {
-        std::memset(reinterpret_cast<void*>(addr), 0, size);
+        zero(addr, size);
         return;
     }
-    if (addr < lo) std::memset(reinterpret_cast<void*>(addr), 0, lo - addr);
-    if (hi < addr + size) std::memset(reinterpret_cast<void*>(hi), 0, addr + size - hi);
+    if (addr < lo) zero(addr, lo - addr);
+    if (hi < addr + size) zero(hi, addr + size - hi);
     madvise(reinterpret_cast<void*>(lo), hi - lo, MADV_FREE);
     mprotect(reinterpret_cast<void*>(lo), hi - lo, PROT_NONE);
 }

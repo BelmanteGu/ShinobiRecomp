@@ -3,6 +3,7 @@
 // the game (released + system event signalled) when it has been played, so the device clock paces FMOD's mixer.
 // Without a device the same pacing runs on a timer. Audio input reports no devices. SDK 16 games (Wonder) use the
 // AudioRenderer instead, rendered in process; its final mix goes to the same device (see below).
+#include <atomic>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -22,6 +23,7 @@
 #include "platform.h"
 
 namespace nx {
+extern std::atomic<bool> g_watch_armed;
 
 namespace {
 
@@ -136,6 +138,9 @@ void OpenDefaultAudioOut(CPU& c) {  // (AudioOut*, os::SystemEvent*, const Audio
     c.x[5] = 1;  // manual clear
     call(c, attach);
     for (int k = 0; k < 8; k++) c.x[k] = saved[k];
+    g_watch_armed = true;
+    log("audio: OpenAudioOut event %llx state byte %u (attach %llx)", (unsigned long long)sysev,
+        unsigned(ld<uint8_t>(sysev + 0x28)), (unsigned long long)attach);
     st<uint64_t>(out, 0xA0D10);  // opaque
     static std::once_flag once;
     std::call_once(once, [] { std::thread(player).detach(); });
@@ -154,7 +159,12 @@ void StopAudioOut(CPU&) {
     g_out.started = false;
 }
 
-void CloseAudioOut(CPU&) {}
+void CloseAudioOut(CPU& c) {
+    if (std::getenv("NX_TRACE_UNHANDLED")) {  // who shut the output down
+        log("audio: CloseAudioOut");
+        backtrace(c);
+    }
+}
 
 void SetAudioOutBufferInfo(CPU& c) {  // (AudioOutBuffer*, void* data, size_t capacity, size_t size)
     st<uint64_t>(c.x[0], c.x[1]);
@@ -572,6 +582,9 @@ NX_HLE("_ZN2nn5audio26SetAudioDeviceOutputVolumeEPKNS0_15AudioDeviceNameEf", zer
 NX_HLE("_ZN2nn5audio41GetActiveAudioDeviceChannelCountForOutputEv", two);
 NX_HLE("_ZN2nn5audio27InitializeAudioOutParameterEPNS0_17AudioOutParameterE", InitializeAudioOutParameter);
 NX_HLE("_ZN2nn5audio19OpenDefaultAudioOutEPNS0_8AudioOutEPNS_2os11SystemEventERKNS0_17AudioOutParameterE", OpenDefaultAudioOut);
+// Unity (Shinobi) opens its output by name: (AudioOut*, SystemEvent*, const char* name, const AudioOutParameter&); the
+// name and the parameter are not used.
+NX_HLE("_ZN2nn5audio12OpenAudioOutEPNS0_8AudioOutEPNS_2os11SystemEventEPKcRKNS0_17AudioOutParameterE", OpenDefaultAudioOut);
 NX_HLE("_ZN2nn5audio13StartAudioOutEPNS0_8AudioOutE", StartAudioOut);
 NX_HLE("_ZN2nn5audio12StopAudioOutEPNS0_8AudioOutE", StopAudioOut);
 NX_HLE("_ZN2nn5audio13CloseAudioOutEPNS0_8AudioOutE", CloseAudioOut);

@@ -1,5 +1,6 @@
 // Guest address space on the host: fixed reserved ranges, commit on demand, and a Horizon-style memory map
 // for svcQueryMemory.
+#include <cstdlib>
 #include <map>
 #include <mutex>
 
@@ -49,6 +50,8 @@ bool commit(uint64_t addr, uint64_t size) {
 }
 
 void decommit(uint64_t addr, uint64_t size) {
+    static const bool trace = std::getenv("NX_TRACE_DECOMMIT") != nullptr;  // every release of guest memory
+    if (trace) log("decommit %llx + %llx", (unsigned long long)addr, (unsigned long long)size);
     plat::decommit(addr, size);
 }
 

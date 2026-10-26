@@ -36,10 +36,16 @@ static void set_guest_env(const char* name, const char* value) {
     log("shinobi: guest env %s=%s (setenv -> %lld)", name, value, (long long)int32_t(r));
 }
 
+void shinobi_eh_install();  // managed_exceptions.cpp
+
 // The GC stays off (GC_DONT_GC) as in the Castlevania port: a collection needs stop-the-world thread suspension the
 // runtime does not give it. NX_GC=1 lets it run.
 void game::after_init() {
     if (!std::getenv("NX_GC")) set_guest_env("GC_DONT_GC", "1");
+    shinobi_eh_install();
+    for (const char* s : {"GC_dont_gc", "GC_gcollect", "GC_init", "GC_try_to_collect_inner", "il2cpp_gc_collect",
+                          "il2cpp_gc_disable", "il2cpp_gc_is_disabled", "GC_stop_world", "GC_suspend_all", "getenv"})
+        log("shinobi: symbol %s = %llx", s, (unsigned long long)find_symbol(s));
 }
 void game::renderer_start() {}
 void game::first_frame() {}

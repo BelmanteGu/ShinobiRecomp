@@ -647,6 +647,19 @@ void svc(CPU& c, uint32_t imm, uint64_t pc) {
             break;
         }
         case 0x26:  // Break(reason, arg, size)
+            if (const char* da = std::getenv("NX_DUMP_ADDR")) {  // NX_DUMP_ADDR=<hex>: 0x80 bytes at a guest address
+                uint64_t a0 = std::strtoull(da, nullptr, 16);
+                for (uint64_t a = a0; a < a0 + 0x80; a += 0x20)
+                    log("dump %llx: %016llx %016llx %016llx %016llx", (unsigned long long)a,
+                        (unsigned long long)ld<uint64_t>(a), (unsigned long long)ld<uint64_t>(a + 8),
+                        (unsigned long long)ld<uint64_t>(a + 16), (unsigned long long)ld<uint64_t>(a + 24));
+            }
+            if (std::getenv("NX_TRACE_UNHANDLED")) {  // stack words of the aborting thread (callee-saved registers)
+                for (uint64_t a = c.x[31]; a < c.x[31] + 0x400; a += 0x20)
+                    log("stack %llx: %016llx %016llx %016llx %016llx", (unsigned long long)a,
+                        (unsigned long long)ld<uint64_t>(a), (unsigned long long)ld<uint64_t>(a + 8),
+                        (unsigned long long)ld<uint64_t>(a + 16), (unsigned long long)ld<uint64_t>(a + 24));
+            }
             if (c.x[2] == 4 && c.x[1]) {
                 uint32_t r = ld<uint32_t>(c.x[1]);
                 log("abort with Result %#x (module %u, description %u)", r, r & 0x1FF, (r >> 9) & 0x1FFF);
@@ -676,6 +689,11 @@ void svc(CPU& c, uint32_t imm, uint64_t pc) {
             decommit(c.x[0], c.x[1]);
             vm_set(c.x[0], c.x[1], c.x[0] - kAliasBase < kAliasSize ? kMemFree : kMemInaccessible, 0);
             break;
+        case 0x32:  // SetThreadActivity(handle, activity): host threads cannot be stopped asynchronously; report success
+            break;
+        case 0x33:  // GetThreadContext3(out ThreadContext*, handle): an all-zero context (sp 0), never stale stack bytes
+            if (c.x[0]) std::memset(reinterpret_cast<void*>(c.x[0]), 0, 0x320);
+            break;
         case 0x34:
             rc = svc_wait_for_address(c.x[0], uint32_t(c.x[1]), int32_t(c.x[2]), int64_t(c.x[3]));
             break;
@@ -702,6 +720,10 @@ void svc(CPU& c, uint32_t imm, uint64_t pc) {
         default:
             log("unhandled svc %#x from %s (x0 %llx x1 %llx x2 %llx)", imm, describe(pc).c_str(),
                 (unsigned long long)c.x[0], (unsigned long long)c.x[1], (unsigned long long)c.x[2]);
+            if (std::getenv("NX_TRACE_UNHANDLED")) {  // the guest call chain of the first few
+                static std::atomic<int> shown{0};
+                if (shown++ < 4) backtrace(c);
+            }
             rc = 0;
     }
     c.x[0] = rc;
