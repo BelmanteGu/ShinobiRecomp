@@ -2,6 +2,19 @@
 
 Newest first. Every entry links its print in `docs/media/`.
 
+## 2026-10-26 - M5 The game starts, first stage at 60 fps
+
+- Title screen, "Press any button", stage select and the **first stage (Oboro Village)** run natively on the M1,
+  headless and silent: **59.6 fps average over 210 s, minimum 48.8 (a loading hitch), no crash, no hang**, 2.15 GB.
+- The game files are used as dumped: no config edits (`boot.config` untouched).
+- Fixes of this round, in order: real stop-the-world for IL2CPP liveness; `hwopus` decoder service; AudioOut getters
+  (stops FMOD re-opening the output thousands of times); `movie::Extractor` stub; incremental-GC driver neutralised.
+  Full story with the evidence for each: [EVOLUTION.md](EVOLUTION.md).
+- Prints: [evolution/](media/evolution/) (warning, SEGA, title, press any button, stage select, gameplay),
+  [m5-run.txt](media/m5-run.txt).
+- Open: the stage plays its opening scene; walking around, combat and later stages are not exercised yet (input is
+  scripted with `NX_INPUT_SCRIPT`). 76 shaders translated so far. Linux arm64 and Android are next (M6, M7).
+
 ## 2026-10-26 - M3/M4 First native frame
 
 - Native build (arm64, 1,520 units) done; the game boots on macOS ARM, headless and silent, to its frame loop.

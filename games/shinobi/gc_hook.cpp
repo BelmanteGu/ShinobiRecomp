@@ -12,7 +12,7 @@
 
 void main_009D3DC0(nx::CPU& c);  // Object::NewAllocSpecific(klass): the function the hook wraps
 
-// main was generated with NX_HOOKS=0xa0a710 (tools/shinobi_setup.sh): GC_stopped_mark, the stop-the-world collection
+// main was generated with NX_HOOKS=0xa0a710 (tools/shinobi_setup.sh gen): GC_stopped_mark, the stop-the-world collection
 // itself, asks the game first and the answer "return FALSE" is the collector's own "this collection was given up"
 // result. No collection ever marks anything: Unity's collector keeps its mark bit in the klass word of the objects it
 // marks (an object with klass|1 was what the vtable crash showed), and the world cannot really be stopped anyway.
@@ -24,6 +24,13 @@ bool nx_game_hook(unsigned long long addr, nx::CPU& c) {
     if (!base) return false;
     uint64_t off = addr - base;
     if (off == 0xa0a710ull && !std::getenv("NX_GC")) {
+        c.x[0] = 0;
+        return true;
+    }
+    // main+0x979400: "is the collector incremental?". The frame loop's driver (main+0xdc7b80) runs collection steps
+    // (main+0x979160, GC_collect_a_little) for a time budget whenever it is, and with collections abandoned they never
+    // finish: it spun for the whole budget every frame and the frame rate fell with every second of play.
+    if (off == 0x979400ull && !std::getenv("NX_GC")) {
         c.x[0] = 0;
         return true;
     }
