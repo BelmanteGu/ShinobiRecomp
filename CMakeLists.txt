@@ -216,6 +216,15 @@ elseif(APPLE)
     target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src "${NX_GAME_DIR}" "${NX_VULKAN_INCLUDE}")
     target_link_libraries(${NX_GAME} PRIVATE game_main game_sdk SDL3::SDL3)
     target_compile_options(${NX_GAME} PRIVATE -fvisibility=hidden)
+    # FFmpeg headers for games/shinobi/video_libmovie.cpp (the libraries are dlopen'ed at run time): the intro cutscene.
+    # NX_FFMPEG_INCLUDE: ffmpeg-8.0.1-headers in private/third_party, else Homebrew's (brew install ffmpeg).
+    set(NX_FFMPEG_INCLUDE "${CMAKE_SOURCE_DIR}/private/third_party/ffmpeg-8.0.1-headers" CACHE PATH "FFmpeg headers")
+    if(NOT EXISTS "${NX_FFMPEG_INCLUDE}/libavformat/avformat.h" AND EXISTS "/opt/homebrew/include/libavformat/avformat.h")
+        set(NX_FFMPEG_INCLUDE "/opt/homebrew/include")
+    endif()
+    if(EXISTS "${NX_FFMPEG_INCLUDE}/libavformat/avformat.h")
+        set_source_files_properties("${NX_GAME_DIR}/video_libmovie.cpp" PROPERTIES INCLUDE_DIRECTORIES "${NX_FFMPEG_INCLUDE}")
+    endif()
     # The executable loads near 0x1_0000_0000, below the guest ranges (0x40_0000_0000 and up). The game runs on its
     # own thread with a 64 MiB stack (platform_mac.cpp), so the main thread's stack size does not matter.
 elseif(UNIX)

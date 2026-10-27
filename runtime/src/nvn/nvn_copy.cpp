@@ -129,7 +129,7 @@ void CopyBufferToTexture(CPU& c) {
             log("nvn: texel write (CopyBufferToTexture) into %llx from %llx: %ux%u at %u,%u, %llu bytes, read at replay",
                 (unsigned long long)c.x[2], (unsigned long long)c.x[1], w.w, w.h, w.x, w.y, (unsigned long long)size);
         std::lock_guard lk(objects_lock());
-        t->writes.push_back(std::move(w));
+        t->push_write(std::move(w));
         t->has_writes.store(true, std::memory_order_release);
         g_deferred_copies.push_back(c.x[2]);
         return;
@@ -143,7 +143,7 @@ void CopyBufferToTexture(CPU& c) {
         log("nvn: CopyBufferToTexture into %llx (%ux%u fmt %#x): %ux%ux%u at %u,%u,%u level %u",
             (unsigned long long)c.x[2], t->width, t->height, t->format, w.w, w.h, w.d, w.x, w.y, w.z, w.level);
     std::lock_guard lk(objects_lock());
-    t->writes.push_back(std::move(w));
+    t->push_write(std::move(w));
     t->has_writes.store(true, std::memory_order_release);
 }
 

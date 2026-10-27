@@ -462,9 +462,13 @@ struct Av {
 const Av& av() {
     static const Av a = [] {
         Av r;
-        const char* libs[][3] = {{"libavutil.so.60", "libavutil.so", nullptr},
-                                 {"libavcodec.so.62", "libavcodec.so", nullptr},
-                                 {"libavformat.so.62", "libavformat.so", nullptr}};
+        // Linux sonames, then macOS (Homebrew: FFmpeg 8 is .60/.62/.62, FFmpeg 9 is .61/.63/.63).
+        const char* libs[][7] = {{"libavutil.so.60", "libavutil.so", "libavutil.60.dylib", "libavutil.61.dylib",
+                                  "/opt/homebrew/lib/libavutil.dylib", nullptr},
+                                 {"libavcodec.so.62", "libavcodec.so", "libavcodec.62.dylib", "libavcodec.63.dylib",
+                                  "/opt/homebrew/lib/libavcodec.dylib", nullptr},
+                                 {"libavformat.so.62", "libavformat.so", "libavformat.62.dylib", "libavformat.63.dylib",
+                                  "/opt/homebrew/lib/libavformat.dylib", nullptr}};
         void* h[3] = {};
         for (int i = 0; i < 3; i++) {
             for (int k = 0; libs[i][k] && !h[i]; k++) h[i] = dlopen(libs[i][k], RTLD_NOW | RTLD_GLOBAL);

@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <algorithm>
 #include <atomic>
 #include <functional>
 #include <map>
@@ -231,6 +232,18 @@ struct Texture : Object {
         uint64_t size = 0;
     };
     std::vector<TexelWrite> writes;  // under objects_lock()
+    // Appends a write; the earlier ones it fully covers (same level and slices, inside its rectangle) are dropped, as it
+    // would overwrite them anyway. A texture nobody samples for a while (a video's planes, written 30 times a second)
+    // otherwise holds every frame's bytes: 3 MB a frame, 8 GB in a minute. Under objects_lock().
+    void push_write(TexelWrite&& w) {
+        writes.erase(std::remove_if(writes.begin(), writes.end(),
+                                    [&](const TexelWrite& o) {
+                                        return o.level == w.level && o.z == w.z && o.d == w.d && o.x >= w.x && o.y >= w.y &&
+                                               o.x + o.w <= w.x + w.w && o.y + o.h <= w.y + w.h;
+                                    }),
+                     writes.end());
+        writes.push_back(std::move(w));
+    }
     // Whether `writes` holds anything: set and cleared with it, under objects_lock() alone, and read without the lock
     // (every sampled texture of every replayed draw asks; docs/nvn/PERF-PLAN.md).
     std::atomic<bool> has_writes{false};

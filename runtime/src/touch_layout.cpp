@@ -31,9 +31,9 @@ const TouchButton kWonder[] = {
 // Shinobi: Art of Vengeance: Y (attack, the big one) and B (jump) at the bottom right, X (ninjutsu) and A (kunai) around
 // them; ZR (dash), R, L, + and - along the top.
 const TouchButton kShinobi[] = {
-    {0.905f, 0.74f, 0.105f, kY},     {0.775f, 0.86f, 0.090f, kB},    {0.775f, 0.60f, 0.080f, kA},
-    {0.905f, 0.47f, 0.075f, kX},     {0.955f, 0.25f, 0.055f, kZR},   {0.955f, 0.07f, 0.045f, kR},
-    {0.045f, 0.07f, 0.045f, kL},     {0.545f, 0.07f, 0.040f, kPlus}, {0.455f, 0.07f, 0.040f, kMinus},
+    {0.905f, 0.74f, 0.105f, kY, kLabY},     {0.775f, 0.86f, 0.090f, kB, kLabB},    {0.775f, 0.60f, 0.080f, kA, kLabA},
+    {0.905f, 0.47f, 0.075f, kX, kLabX},     {0.955f, 0.25f, 0.055f, kZR, kLabZR},  {0.955f, 0.07f, 0.045f, kR, kLabR},
+    {0.045f, 0.07f, 0.045f, kL, kLabL},     {0.545f, 0.07f, 0.040f, kPlus, kLabPlus}, {0.455f, 0.07f, 0.040f, kMinus, kLabMinus},
 };
 
 constexpr size_t kCustomMax = 32;
@@ -91,7 +91,7 @@ size_t touch_overlay(OverlayShape* out, size_t max) {
     if (!demo) return 0;
     size_t n = 0, k = 0;
     const TouchButton* b = touch_buttons(n);
-    for (; k < n && k < max; k++) out[k] = {b[k].x, b[k].y, b[k].r, 0.22f};
+    for (; k < n && k < max; k++) out[k] = {b[k].x, b[k].y, b[k].r, 0.22f + 2.f * b[k].label};
     if (k < max) out[k++] = {0.15f, 0.72f, 0.12f, 0.10f};  // where the stick usually goes
     return k;
 }

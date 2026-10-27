@@ -581,7 +581,7 @@ void write_texels(CPU& c, uint64_t row_stride, uint64_t image_stride) {
     if (n == 1 || n == 100 || n == 1000)
         log("nvn: WriteTexels #%llu into %llx (%ux%u fmt %#x): %ux%ux%u at %u,%u,%u level %u", (unsigned long long)n,
             (unsigned long long)c.x[0], t->width, t->height, t->format, w.w, w.h, w.d, w.x, w.y, w.z, w.level);
-    t->writes.push_back(std::move(w));
+    t->push_write(std::move(w));
     t->has_writes.store(true, std::memory_order_release);
 }
 

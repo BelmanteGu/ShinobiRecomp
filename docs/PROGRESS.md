@@ -83,3 +83,20 @@ was not reproduced after these fixes (unconfirmed). Mac steps: [FINISH-ON-MAC.md
 - APK (`tools/build_apk.sh`, builds on macOS too): one-button launcher (`games/shinobi/java/.../Home.java`: asks all-files access, finds or picks the data folder, "Jogar"), icon, on-screen controls (`runtime/src/touch_layout.cpp`).
 - Needs `spirv/` next to `analysis/` and `extract/` in the data folder (without it every draw is "no program": black screen).
 - Prints: `docs/media/m10/s23-launcher.png`, `docs/media/m10/s23-title-touch-controls.png` (title screen, 60 fps, 0 draws without program).
+
+## 2026-10-27 - M11 Mac: intro cutscene, ultra wide, memory fix, on-screen button labels (branch `feature/mac`)
+
+Tested on the Mac in shadow mode only (`NX_HEADLESS=1 NX_MUTE=1`, scripted input): intro cutscene (VP8 through FFmpeg), the narration over the village,
+dialogues (Naoko, Tomoe), the jump tutorial and combat, 24,000+ frames, no hang. Print: `docs/media/m11/mac-run-intro-to-combat.png`.
+
+| Problem | Cause | Fix |
+|---------|-------|-----|
+| Memory 2 GB -> 8 GB in a minute during the intro video (the guard stopped the game) | `Texture::writes` kept every frame's NV12 planes of a texture nobody sampled (`heap`: `nx::nvn::resolve_deferred_copies`, 1,358 x 1.5 MB) | `Texture::push_write` drops earlier writes the new one fully covers (`runtime/src/nvn/nvn.h`); stays at ~2.4 GB |
+| No cutscene on the Mac | FFmpeg headers/libs not found | `CMakeLists.txt` (Homebrew headers), `video_libmovie.cpp` dlopen names for `.dylib` (FFmpeg 9 works) |
+| Dialogue background black, draws "no program" | the Mac had 76 translated shaders, the Linux machine more | 14 more translated (`tools/shinobi_shaders.py`, 90 `.spv`, all pass `spirv-val`); one vertex shader patched (LocalInvocationId). To confirm with a new run: `NX_DUMP_SHADER_MISSES=1`, repeat until the log has no `no .../<hash>.spv` |
+| Ultra wide | the game never asks the system for the size | `games/shinobi/display_size.cpp`, `NX_DISPLAY_RES=<w>x<h>\|auto\|off`, [ULTRAWIDE.md](ULTRAWIDE.md) |
+| Touch buttons had no names | circles only | present shader draws a label (A B X Y L R ZR + -) per button (`nvn_present.cpp`, `touch_layout.*`); not checked visually yet |
+| Launcher | one button | switches "Ultra wide" and "Docked" write `NX_DISPLAY_RES` / `NX_HANDHELD` to the data folder's `config.txt` (`Home.java`) |
+
+Data zip for the phone: `tools/pack_android.sh` -> `~/Downloads/Shinobi-dados.zip` (folder `Shinobi` with `analysis`, `extract/romfs`, `spirv`, `config.txt`; unzip on the phone, "Abrir pasta"). It must be rebuilt after new shaders are translated.
+Android: the S23 hung twice at the start of gameplay with real audio on (main thread waits on a mutex held by a thread joining another, thread 74); muted it did not hang in a short run. Not diagnosed; the Mac video leak may be related (not tested on the phone, by request).
