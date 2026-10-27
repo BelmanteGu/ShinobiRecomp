@@ -78,3 +78,8 @@ was not reproduced after these fixes (unconfirmed). Mac steps: [FINISH-ON-MAC.md
 - Project rules written ([RULES.md](RULES.md)), including the 700-line cap, enforced in CI.
 - References cloned into `reference/` (gitignored): SuperMarioWonderRecomp `79c6031` and CastlevaniaRecomp `4b5fe76`.
 - Print: [bootstrap-check.txt](media/bootstrap-check.txt) (line-cap check and reference snapshot).
+
+## M10 - Android (Galaxy S23): launcher, touch controls, title at 60 fps
+- APK (`tools/build_apk.sh`, builds on macOS too): one-button launcher (`games/shinobi/java/.../Home.java`: asks all-files access, finds or picks the data folder, "Jogar"), icon, on-screen controls (`runtime/src/touch_layout.cpp`).
+- Needs `spirv/` next to `analysis/` and `extract/` in the data folder (without it every draw is "no program": black screen).
+- Prints: `docs/media/m10/s23-launcher.png`, `docs/media/m10/s23-title-touch-controls.png` (title screen, 60 fps, 0 draws without program).
