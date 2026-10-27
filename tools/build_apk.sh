@@ -7,18 +7,21 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 sdk="${ANDROID_HOME:-$HOME/Android/Sdk}"
+[ -d "$sdk" ] || sdk="$HOME/Library/Android/sdk"  # macOS default
+host=linux-x86_64; [ "$(uname)" = Darwin ] && host=darwin-x86_64
 ndk="$sdk/ndk/28.2.13676358"
 bt="$sdk/build-tools/35.0.0"
 out=private/apk
 build=private/shinobi/build-android
 export VULKAN_SDK="$PWD/private/third_party/vulkan-sdk"
-mkdir -p "$VULKAN_SDK" && ln -sfn "$PWD/private/third_party/Vulkan-Headers-1.4.357/include" "$VULKAN_SDK/Include"
+vkinc="$PWD/private/third_party/Vulkan-Headers-1.4.357/include"; [ -d "$vkinc" ] || vkinc=/opt/homebrew/include  # brew install vulkan-headers
+mkdir -p "$VULKAN_SDK" && ln -sfn "$vkinc" "$VULKAN_SDK/Include"
 [ -f "$build/build.ninja" ] || cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static -DNX_GAME=shinobi
 cmake --build "$build" --target shinobi -j"$(getconf _NPROCESSORS_ONLN)"
 rm -rf "$out" && mkdir -p "$out/lib/arm64-v8a"
-"$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded -o "$out/lib/arm64-v8a/libshinobi.so" "$build/libshinobi.so"
+"$ndk/toolchains/llvm/prebuilt/$host/bin/llvm-strip" --strip-unneeded -o "$out/lib/arm64-v8a/libshinobi.so" "$build/libshinobi.so"
 "$bt/aapt2" link -o "$out/base.apk" -I "$sdk/platforms/android-35/android.jar" --manifest games/shinobi/AndroidManifest.xml
 (cd "$out" && zip -q -9 base.apk lib/arm64-v8a/libshinobi.so)
 "$bt/zipalign" -f -p 4 "$out/base.apk" "$out/aligned.apk"

@@ -28,6 +28,14 @@ const TouchButton kWonder[] = {
     {0.045f, 0.07f, 0.045f, kL},     {0.545f, 0.07f, 0.040f, kPlus}, {0.455f, 0.07f, 0.040f, kMinus},
 };
 
+// Shinobi: Art of Vengeance: Y (attack, the big one) and B (jump) at the bottom right, X (ninjutsu) and A (kunai) around
+// them; ZR (dash), R, L, + and - along the top.
+const TouchButton kShinobi[] = {
+    {0.905f, 0.74f, 0.105f, kY},     {0.775f, 0.86f, 0.090f, kB},    {0.775f, 0.60f, 0.080f, kA},
+    {0.905f, 0.47f, 0.075f, kX},     {0.955f, 0.25f, 0.055f, kZR},   {0.955f, 0.07f, 0.045f, kR},
+    {0.045f, 0.07f, 0.045f, kL},     {0.545f, 0.07f, 0.040f, kPlus}, {0.455f, 0.07f, 0.040f, kMinus},
+};
+
 constexpr size_t kCustomMax = 32;
 TouchButton g_custom[kCustomMax];
 std::atomic<size_t> g_custom_count{0};
@@ -50,6 +58,11 @@ const TouchButton* touch_buttons(size_t& count) {
         return g_custom;
     }
     static const bool wonder = std::strcmp(game::kInfo.id, "wonder") == 0;
+    static const bool shinobi = std::strcmp(game::kInfo.id, "shinobi") == 0;
+    if (shinobi) {
+        count = sizeof kShinobi / sizeof kShinobi[0];
+        return kShinobi;
+    }
     count = wonder ? sizeof kWonder / sizeof kWonder[0] : 0;
     return wonder ? kWonder : nullptr;
 }
