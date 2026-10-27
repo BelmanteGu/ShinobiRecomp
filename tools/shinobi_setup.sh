@@ -3,7 +3,7 @@
 # usage: tools/shinobi_setup.sh [import nso gen build]   (no step: nso gen build)
 #   import  nximport (built from the Wonder reference) -> private/shinobi/{analysis,exefs,extract}
 #   nso     copy the raw NSOs to private/shinobi/nso/
-#   gen     recompile sdk and main; main with the two game hooks of games/shinobi/gc_hook.cpp
+#   gen     recompile sdk and main; main with the two game hooks of games/shinobi/gc_hook.cpp and the display size wrap
 #   build   cmake + ninja -> private/shinobi/build/shinobi
 # Needs prod.keys, title.keys and the .nsp files (base + update) next to the repository for `import`.
 set -euo pipefail
@@ -24,7 +24,8 @@ for s in $steps; do
   gen)
     $PY -m recomp $ROOT/nso/sdk $ROOT/gen/sdk --name sdk --base 0x4010000000 --landing-pads
     # 0xa0a710 GC_stopped_mark, 0x979400 "collector is incremental?": see games/shinobi/gc_hook.cpp
-    NX_HOOKS=0xa0a710,0x979400 $PY -m recomp $ROOT/nso/main $ROOT/gen/main --name main --base 0x4000000000 --landing-pads ;;
+    # --hook-wrap 0xee57d0: the display size table, see games/shinobi/display_size.cpp
+    NX_HOOKS=0xa0a710,0x979400 $PY -m recomp $ROOT/nso/main $ROOT/gen/main --name main --base 0x4000000000 --landing-pads --hook-wrap 0xee57d0 ;;
   build)
     cmake -S . -B $ROOT/build -G Ninja -DNX_GAME=shinobi -DCMAKE_BUILD_TYPE=Release
     ninja -C $ROOT/build -j"$JOBS" shinobi ;;
