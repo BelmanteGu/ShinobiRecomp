@@ -281,9 +281,11 @@ bool make_surface() {
                   : n                                  ? formats[0].format
                                                        : VK_FORMAT_B8G8R8A8_UNORM;
     // Castlevania's window textures are RGBA8_SRGB: blitted into a UNORM swapchain the bytes stay encoded and the image
-    // came out as ref^2.2 (far too dark). An sRGB swapchain keeps the picture. NX_SC_SRGB=0/1 forces it off/on.
+    // came out as ref^2.2 (far too dark). An sRGB swapchain keeps the picture. Shinobi's window texture is UNORM and
+    // already encoded by the game's own tonemap: an sRGB swapchain encodes it a second time (washed out, too light).
+    // NX_SC_SRGB=0/1 forces it off/on.
     const char* srgb_env = std::getenv("NX_SC_SRGB");
-    bool srgb = srgb_env ? srgb_env[0] != '0' : game::is_unity();
+    bool srgb = srgb_env ? srgb_env[0] != '0' : false;
     if (srgb)
         g_sc_format = offered(VK_FORMAT_B8G8R8A8_SRGB)   ? VK_FORMAT_B8G8R8A8_SRGB
                       : offered(VK_FORMAT_R8G8B8A8_SRGB) ? VK_FORMAT_R8G8B8A8_SRGB
@@ -646,6 +648,11 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     }
     if (!check(r, "vkAcquireNextImageKHR") || !begin()) return;
     GpuImage* src = image_of(texture);
+    if (static bool logged = false; src && !logged) {
+        logged = true;
+        log("nvn/vk: window texture format %d, swapchain format %d (an sRGB source into an sRGB swapchain is a "
+            "round trip; a UNORM source needs a UNORM swapchain)", int(src->format), int(g_sc_format));
+    }
     GpuImage dst;
     dst.image = g_sc_images[index];
     dst.format = g_sc_format;

@@ -394,7 +394,7 @@ static void thread_main(void* p) {
     t_self = t;
     t->host_tid = plat::current_thread_id();
 #if !defined(_WIN32)
-    t->pt = uint64_t(reinterpret_cast<uintptr_t>(pthread_self()));
+    t->pt = uint64_t(uintptr_t(pthread_self()));
 #endif
     char name[16];
     std::snprintf(name, sizeof name, "g%llx", (unsigned long long)t->id);
@@ -437,7 +437,7 @@ uint32_t create_main_thread(uint64_t stack_size) {
     t_self = t.get();
     t->host_tid = plat::current_thread_id();
 #if !defined(_WIN32)
-    t->pt = uint64_t(reinterpret_cast<uintptr_t>(pthread_self()));
+    t->pt = uint64_t(uintptr_t(pthread_self()));
 #endif
     return t->handle;
 }
@@ -817,7 +817,7 @@ static void set_thread_activity(CPU& c) {
     t->susp_req.store(1, std::memory_order_release);
 #if !defined(_WIN32)
     if (t->started && !t->exited && t->pt && t->host_depth.load() == 0)
-        pthread_kill(reinterpret_cast<pthread_t>(uintptr_t(t->pt)), SIGUSR2);
+        pthread_kill((pthread_t)(uintptr_t(t->pt)), SIGUSR2);
 #endif
     for (int i = 0; i < 100 && !t->susp_ack.load() && !t->exited && t->host_depth.load() == 0; i++)
         plat::sleep_ns(30'000);

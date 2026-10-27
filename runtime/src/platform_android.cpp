@@ -621,7 +621,23 @@ extern "C" void android_main(android_app* app) {
         while (!chosen.empty() && (chosen.back() == '\r' || chosen.back() == '\n' || chosen.back() == ' ')) chosen.pop_back();
     }
     const std::string shared = !chosen.empty() ? chosen : std::string("/storage/emulated/0/") + nx::game::kInfo.title;
-    const std::string own = app->activity->externalDataPath ? app->activity->externalDataPath : shared;
+    // externalDataPath can come back null for a NativeActivity without Java code: fall back to the app's own folder.
+    std::string own = app->activity->externalDataPath ? app->activity->externalDataPath : "";
+    if (own.empty()) {
+        char pkg[256] = {};
+        if (FILE* f = fopen("/proc/self/cmdline", "r")) {
+            if (!fgets(pkg, sizeof pkg, f)) pkg[0] = 0;
+            fclose(f);
+        }
+        own = pkg[0] ? std::string("/storage/emulated/0/Android/data/") + pkg + "/files" : shared;
+    }
+    nx::log("platform: own data folder %s (externalDataPath %s)", own.c_str(),
+            app->activity->externalDataPath ? app->activity->externalDataPath : "null");
+    {
+        const std::string probe = own + "/analysis/main.bin";
+        const int rc = access(probe.c_str(), R_OK);
+        nx::log("platform: access(%s) = %d (errno %d: %s)", probe.c_str(), rc, rc ? errno : 0, rc ? strerror(errno) : "ok");
+    }
     if (!has_data(own) && !has_all_files_access(app)) {
         request_all_files_access(app);
         while (!has_all_files_access(app)) {  // keep the app responsive until the switch is turned on

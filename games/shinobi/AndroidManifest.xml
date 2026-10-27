@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shinobi: Art of Vengeance (recomp). NativeActivity without Java code: the game is lib shinobi.so. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.belmantegu.shinobirecomp"
+    android:versionCode="1"
+    android:versionName="0.1.0">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35"/>
+    <uses-feature android:name="android.hardware.vulkan.version" android:required="true" android:version="0x403000"/>
+    <uses-feature android:name="android.hardware.gamepad" android:required="false"/>
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+    <application
+        android:label="Shinobi (recomp)"
+        android:hasCode="false"
+        android:debuggable="true"
+        android:largeHeap="true"
+        android:isGame="true"
+        android:extractNativeLibs="true"
+        android:appCategory="game">
+        <activity
+            android:name="android.app.NativeActivity"
+            android:exported="true"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+            android:configChanges="density|smallestScreenSize|screenSize|uiMode|screenLayout|orientation|navigation|keyboardHidden|keyboard"
+            android:resizeableActivity="false">
+            <meta-data android:name="android.app.lib_name" android:value="shinobi"/>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

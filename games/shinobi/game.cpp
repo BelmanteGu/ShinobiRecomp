@@ -48,7 +48,9 @@ void shinobi_eh_install();  // managed_exceptions.cpp
 // link and a call through f00000000301ff82 about 1,000 frames in. A guard thread keeps the flag at 1 and logs every
 // time something lowers it. Variable at main+0x5893d80 (the unity.md notes of the Castlevania port: collections off).
 static void gc_guard() {
-    const uint64_t addr = 0x300000000ull + 0x5893d80ull;
+    const LoadedModule* m = module_at(find_symbol("nnMain"));
+    if (!m) return;
+    const uint64_t addr = m->base + 0x5893d80ull;
     auto* flag = reinterpret_cast<std::atomic<int32_t>*>(addr);
     int32_t last = 1;
     uint64_t resets = 0;

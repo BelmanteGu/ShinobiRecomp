@@ -15,6 +15,7 @@ private/build/spirv_harness. Everything stays under private/ (gitignored).
 """
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -69,6 +70,51 @@ def merge_results(new: Path, merged: Path) -> int:
     return len(rows)
 
 
+def fix_vertex_local_invocation(spv: Path) -> bool:
+    """A vertex shader that reads SR_TID comes out of the translator with BuiltIn LocalInvocationId, which Vulkan allows
+    only in compute: spirv-val rejects it and the runtime drops every draw using it (no vertex shader). The read has no
+    use in a vertex stage, so the input becomes a zero-initialised Private variable. Returns True when it patched."""
+    dis, asm, val = (shutil.which(n) for n in ("spirv-dis", "spirv-as", "spirv-val"))
+    if not (dis and asm and val):
+        return False
+    text = subprocess.run([dis, str(spv)], capture_output=True, text=True).stdout
+    if "OpEntryPoint Vertex" not in text:
+        return False
+    m = re.search(r"OpDecorate (%\S+) BuiltIn LocalInvocationId", text)
+    if not m:
+        return False
+    var = m.group(1)
+    text = text.replace(m.group(0), "")
+    text = re.sub(r"(OpEntryPoint Vertex [^\n]*?) " + re.escape(var) + r"\b", r"\1", text, count=1)
+    ptr = re.search(re.escape(var) + r" = OpVariable (%\S+) Input", text)
+    if not ptr:
+        return False
+    vec = re.search(re.escape(ptr.group(1)) + r" = OpTypePointer Input (%\S+)", text).group(1)
+    text = text.replace(ptr.group(0), f"{var} = OpVariable %nx_ptr_private_tid Private %nx_null_tid")
+    text = re.sub(r"(" + re.escape(ptr.group(1)) + r" = OpTypePointer Input " + re.escape(vec) + r")",
+                  r"\1\n%nx_ptr_private_tid = OpTypePointer Private " + vec + "\n%nx_null_tid = OpConstantNull " + vec,
+                  text, count=1)
+    # access chains into it: their result pointers are Private too
+    for chain in re.finditer(r"(%\S+) = OpAccessChain (%\S+) " + re.escape(var) + r"\b", text):
+        elem = re.search(re.escape(chain.group(2)) + r" = OpTypePointer Input (%\S+)", text).group(1)
+        priv = f"%nx_ptr_private_{elem[1:]}"
+        if f"{priv} = OpTypePointer" not in text:
+            text = text.replace(f"{chain.group(2)} = OpTypePointer Input {elem}",
+                                f"{chain.group(2)} = OpTypePointer Input {elem}\n{priv} = OpTypePointer Private {elem}", 1)
+        text = text.replace(chain.group(0), chain.group(0).replace(chain.group(2), priv, 1), 1)
+    tmp = spv.with_suffix(".patched.spvasm")
+    tmp.write_text(text)
+    out = spv.with_suffix(".patched.spv")
+    ok = subprocess.run([asm, "--target-env", "spv1.3", str(tmp), "-o", str(out)]).returncode == 0
+    ok = ok and subprocess.run([val, "--target-env", "vulkan1.1", str(out)]).returncode == 0
+    tmp.unlink(missing_ok=True)
+    if ok:
+        shutil.move(str(out), str(spv))
+    else:
+        out.unlink(missing_ok=True)
+    return ok
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--jobs", type=int, default=4)
@@ -98,6 +144,8 @@ def main() -> int:
         done = 0
         for spv in out.glob("*.spv"):
             shutil.move(str(spv), spirv / spv.name)
+            if fix_vertex_local_invocation(spirv / spv.name):
+                print(f"patched {spv.name}: LocalInvocationId in a vertex stage -> Private zero")
             done += 1
         rows = merge_results(out / "results.tsv", spirv / "results.tsv")
     print(f"merged {done} .spv, {rows} result rows into {spirv}")

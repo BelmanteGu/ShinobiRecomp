@@ -2,6 +2,30 @@
 
 Newest first. Every entry links its print in `docs/media/`.
 
+## 2026-10-27 - M6 Color, video, dialogue backgrounds and music (Linux x86-64)
+
+Run on Linux with the same game files, driven by scripted input (`NX_INPUT_SCRIPT`), frames dumped with `NX_DUMP_FRAMES`.
+The run goes through the intro cutscene, dialogues, the box tutorial (double jump), combat and game over / continue with no freeze.
+
+| Problem | Cause | Fix |
+|---------|-------|-----|
+| Screen too bright / washed out | sRGB swapchain on top of an image the game already encodes (gamma twice) | UNORM swapchain by default (`NX_SC_SRGB=1` to get the old one), `runtime/src/nvn/nvn_vk.cpp` |
+| No intro cutscene, black screen after it | no video decoder; then the end-of-stream output carried pts 0 and Unity dropped it | `games/shinobi/video_libmovie.cpp` (FFmpeg via dlopen, ported from CastlevaniaRecomp); EOS gets `last pts + 33333 us` |
+| Dialogue background black | one vertex shader read `LocalInvocationId` (compute only), failed `spirv-val`, every draw using it was dropped (4,892 -> 0) | `fix_vertex_local_invocation` in `tools/shinobi_shaders.py` patches the SPIR-V |
+| No music | `hwopus` returned silence | decodes with the host's libopus (dlopen), `runtime/src/hle_opus.cpp` |
+| SIGSEGV at start on Linux | `gc_guard` used a hardcoded 0x300000000 | uses the loaded module base |
+
+Prints in [media/m9/](media/m9/): [title](media/m9/title.png), [intro cutscene](media/m9/intro-cutscene.png),
+[intro moon](media/m9/intro-moon.png), [dialogue with the scene behind](media/m9/dialogue-scene-bg.png),
+[dialogue Naoko](media/m9/dialogue-naoko.png), [village](media/m9/village.png),
+[combos tutorial](media/m9/combos-tutorial.png), [boxes / double jump](media/m9/boxes-double-jump.png),
+[combat](media/m9/combat.png).
+
+Also added: Android build (`games/shinobi/AndroidManifest.xml`, `tools/build_apk.sh`, bionic `pthread_t` casts, data path fallback).
+Open: the Android app cannot read the data folder created over adb (EACCES; "All files access" is greyed out on the S23),
+Android has no libopus (music would be silent), and the "character stuck in repeated frames" from the user's recording
+was not reproduced after these fixes (unconfirmed). Mac steps: [FINISH-ON-MAC.md](FINISH-ON-MAC.md).
+
 ## 2026-10-26 - M5 The game starts, first stage at 60 fps
 
 - Title screen, "Press any button", stage select and the **first stage (Oboro Village)** run natively on the M1,

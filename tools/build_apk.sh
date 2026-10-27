@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Builds the Shinobi Android APK (arm64, Vulkan): cmake (NDK) -> libshinobi.so -> aapt2 -> zipalign -> apksigner.
+# Needs the Android SDK (ANDROID_HOME, default ~/Android/Sdk) with NDK 28.2 and build-tools 35, and the Vulkan-Headers
+# 1.4.357 clone in private/third_party (the CMake looks for $VULKAN_SDK/Include). Game data is not in the APK: adb push
+# it to the app's external files dir (runtime/src/platform_android.cpp).
+# usage: tools/build_apk.sh [--install]
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+sdk="${ANDROID_HOME:-$HOME/Android/Sdk}"
+ndk="$sdk/ndk/28.2.13676358"
+bt="$sdk/build-tools/35.0.0"
+out=private/apk
+build=private/shinobi/build-android
+export VULKAN_SDK="$PWD/private/third_party/vulkan-sdk"
+mkdir -p "$VULKAN_SDK" && ln -sfn "$PWD/private/third_party/Vulkan-Headers-1.4.357/include" "$VULKAN_SDK/Include"
+[ -f "$build/build.ninja" ] || cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static -DNX_GAME=shinobi
+cmake --build "$build" --target shinobi -j"$(getconf _NPROCESSORS_ONLN)"
+rm -rf "$out" && mkdir -p "$out/lib/arm64-v8a"
+"$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded -o "$out/lib/arm64-v8a/libshinobi.so" "$build/libshinobi.so"
+"$bt/aapt2" link -o "$out/base.apk" -I "$sdk/platforms/android-35/android.jar" --manifest games/shinobi/AndroidManifest.xml
+(cd "$out" && zip -q -9 base.apk lib/arm64-v8a/libshinobi.so)
+"$bt/zipalign" -f -p 4 "$out/base.apk" "$out/aligned.apk"
+ks="$HOME/.android/debug.keystore"
+[ -f "$ks" ] || { mkdir -p "$HOME/.android"; keytool -genkeypair -keystore "$ks" -storepass android -keypass android -alias androiddebugkey -dname "CN=Android Debug" -keyalg RSA -validity 10000; }
+"$bt/apksigner" sign --ks "$ks" --ks-pass pass:android --key-pass pass:android --out "$out/shinobi.apk" "$out/aligned.apk"
+echo "APK: $out/shinobi.apk ($(du -h "$out/shinobi.apk" | cut -f1))"
+[ "${1:-}" = --install ] && "$sdk/platform-tools/adb" install -r "$out/shinobi.apk"

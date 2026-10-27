@@ -9,6 +9,12 @@
 #include <nx/runtime.h>
 
 namespace nx {
+
+bool shinobi_video_enabled();               // video_libmovie.cpp: libmovie answered on the host (FFmpeg)
+void shinobi_video_extractor_ctor(CPU& c);  //
+void shinobi_video_track_count(CPU& c);     //
+void shinobi_video_track_config(CPU& c);    //
+
 namespace {
 
 constexpr int kSlots = 64;
@@ -16,6 +22,7 @@ constexpr int kSlots = 64;
 void movie_fail(CPU& c) { c.x[0] = 1; }
 
 void extractor_ctor(CPU& c) {  // movie::Extractor::Extractor(ContainerType): x0 = this
+    if (shinobi_video_enabled()) return shinobi_video_extractor_ctor(c);
     static uint64_t vtable = 0;
     if (!vtable) {
         vtable = kernel_alloc(8 * kSlots);
@@ -27,8 +34,14 @@ void extractor_ctor(CPU& c) {  // movie::Extractor::Extractor(ContainerType): x0
     if (!std::getenv("NX_NO_VIDEO_STUB")) st<uint64_t>(c.x[0], vtable);
 }
 
+// The non-virtual GetTrackCount / GetTrackConfiguration imports: the decoder's when the video plays, else a failure.
+void track_count(CPU& c) { shinobi_video_enabled() ? shinobi_video_track_count(c) : movie_fail(c); }
+void track_config(CPU& c) { shinobi_video_enabled() ? shinobi_video_track_config(c) : movie_fail(c); }
+
 }  // namespace
 
+NX_HLE("_ZN5movie9Extractor13GetTrackCountEPi", track_count);
+NX_HLE("_ZN5movie9Extractor21GetTrackConfigurationEiPNS_9MediaDataE", track_config);
 NX_HLE("nx_movie_fail", movie_fail);
 NX_HLE("_ZN5movie9ExtractorC1ENS_13ContainerTypeE", extractor_ctor);
 
