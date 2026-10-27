@@ -22,8 +22,14 @@ mkdir -p "$VULKAN_SDK" && ln -sfn "$vkinc" "$VULKAN_SDK/Include"
 cmake --build "$build" --target shinobi -j"$(getconf _NPROCESSORS_ONLN)"
 rm -rf "$out" && mkdir -p "$out/lib/arm64-v8a"
 "$ndk/toolchains/llvm/prebuilt/$host/bin/llvm-strip" --strip-unneeded -o "$out/lib/arm64-v8a/libshinobi.so" "$build/libshinobi.so"
-"$bt/aapt2" link -o "$out/base.apk" -I "$sdk/platforms/android-35/android.jar" --manifest games/shinobi/AndroidManifest.xml
-(cd "$out" && zip -q -9 base.apk lib/arm64-v8a/libshinobi.so)
+# Launcher (Home.java -> classes.dex) and the icon
+jar="$sdk/platforms/android-35/android.jar"
+rm -rf "$out/java" "$out/res.zip" && mkdir -p "$out/java"
+javac -nowarn -source 11 -target 11 -cp "$jar" -d "$out/java" games/shinobi/java/io/github/belmantegu/shinobirecomp/*.java 2>&1 | grep -v "^Note\|warning" || true
+"$bt/d8" --release --min-api 30 --lib "$jar" --output "$out" $(find "$out/java" -name '*.class')
+"$bt/aapt2" compile --dir games/shinobi/res -o "$out/res.zip"
+"$bt/aapt2" link -o "$out/base.apk" -I "$jar" --manifest games/shinobi/AndroidManifest.xml "$out/res.zip"
+(cd "$out" && zip -q -9 base.apk lib/arm64-v8a/libshinobi.so classes.dex)
 "$bt/zipalign" -f -p 4 "$out/base.apk" "$out/aligned.apk"
 ks="$HOME/.android/debug.keystore"
 [ -f "$ks" ] || { mkdir -p "$HOME/.android"; keytool -genkeypair -keystore "$ks" -storepass android -keypass android -alias androiddebugkey -dname "CN=Android Debug" -keyalg RSA -validity 10000; }
