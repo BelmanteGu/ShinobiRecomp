@@ -1,26 +1,34 @@
-// Launcher: one button and two settings. With the game's data found the button reads "Jogar" (starts
-// android.app.NativeActivity, libshinobi.so); otherwise "Abrir pasta" opens the system folder picker, the chosen folder (the
-// one with analysis/ and extract/) goes to <files>/data_root.txt, which android_main reads (runtime/src/platform_android.cpp).
-// Long press on the button picks another folder. All-files access is asked first (the native code reads the folder by path).
-// Settings (switches): "Ultra wide" (NX_DISPLAY_RES=auto|off) and "Docked" (NX_HANDHELD=0|1: 1080p instead of 720p); they are
-// written to <data folder>/config.txt, whose NX_ lines the native side turns into environment variables.
+// Launcher in the style of the other Projeto Belmante recomps (Ultra Street Fighter IV, Diablo III): key art behind, title on
+// the left with the status of the game files, the menu on the right (Jogar, Opcoes, Arquivos do jogo, Sair), all reachable with
+// a gamepad (D-pad moves the focus, A selects, B goes back).
+//
+// With the game's data found the first entry reads "Jogar" (starts android.app.NativeActivity, libshinobi.so); otherwise it asks
+// for the all-files permission and then for the data folder. "Arquivos do jogo" opens the system folder picker; the chosen folder
+// (the one with analysis/ and extract/) goes to <files>/data_root.txt, which android_main reads (runtime/src/platform_android.cpp).
+// "Opcoes" holds two switches, "Ultra wide" (NX_DISPLAY_RES=auto|off) and "Docked" (NX_HANDHELD=0|1: 1080p instead of 720p);
+// they are written to <data folder>/config.txt, whose NX_ lines the native side turns into environment variables.
 package io.github.belmantegu.shinobirecomp;
 
 import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CompoundButton;
-import android.widget.Switch;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import java.io.BufferedReader;
@@ -34,65 +42,202 @@ public class Home extends Activity {
     static final String STORAGE = "/storage/emulated/0";
     static final String[] INSIDE = {"", "Shinobi", "data", "private/shinobi", "shinobi"};
     static final int PICK = 1;
+    static final int RED = Color.rgb(214, 40, 40), ORANGE = Color.rgb(255, 150, 30), CARD = Color.argb(215, 22, 14, 16);
 
-    TextView status;
-    Button button;
+    TextView statusTitle, statusLine;
+    Button play;
     Switch ultrawide, docked;
+    View options, firstOption;
     String root;
     boolean loading;  // the switches are being set from config.txt: not a player's change
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        FrameLayout stage = new FrameLayout(this);
+        stage.setBackgroundColor(Color.BLACK);
+        ImageView art = new ImageView(this);
+        art.setImageResource(getResources().getIdentifier("launcher_bg", "drawable", getPackageName()));  // no R.java in this build
+        art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        stage.addView(art, new FrameLayout.LayoutParams(-1, -1));
+        View scrim = new View(this);
+        GradientDrawable fade = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[] {Color.argb(235, 8, 4, 6), Color.argb(150, 8, 4, 6), Color.argb(60, 8, 4, 6), Color.argb(170, 8, 4, 6)});
+        scrim.setBackground(fade);
+        stage.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -1);
         LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setGravity(Gravity.CENTER);
-        page.setBackgroundColor(Color.rgb(14, 14, 18));
-        page.setPadding(dp(32), dp(16), dp(32), dp(16));
-        TextView title = text("SHINOBI", 30, Color.WHITE);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setGravity(Gravity.CENTER);
-        page.addView(title);
-        TextView sub = text("Art of Vengeance - Switch recomp", 13, Color.rgb(160, 168, 184));
-        sub.setGravity(Gravity.CENTER);
-        page.addView(sub);
-        status = text("", 14, Color.WHITE);
-        status.setGravity(Gravity.CENTER);
-        status.setPadding(0, dp(20), 0, dp(20));
-        page.addView(status);
-        ultrawide = setting("Ultra wide (21:9, mais cenário nas laterais)");
-        docked = setting("Docked (1080p). Desligado: portátil (720p, mais leve)");
-        button = new Button(this);
-        button.setAllCaps(false);
-        button.setTextSize(20);
-        button.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { act(); } });
-        button.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View v) { pickFolder(); return true; } });
-        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(dp(260), dp(64));
-        bp.topMargin = dp(16);
-        page.addView(button, bp);
-        setContentView(page);
+        page.setOrientation(LinearLayout.HORIZONTAL);
+        page.setPadding(dp(56), dp(28), dp(56), dp(24));
+        stage.addView(page, lp);
+        page.addView(leftColumn(), new LinearLayout.LayoutParams(0, -1, 1.15f));
+        page.addView(menu(), new LinearLayout.LayoutParams(0, -1, 0.85f));
+
+        TextView hint = text("A  Selecionar     B  Voltar", 13, Color.rgb(220, 220, 225));
+        FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
+        hp.setMargins(0, dp(14), dp(56), 0);
+        stage.addView(hint, hp);
+        TextView version = text("Versao 0.1", 13, Color.rgb(200, 200, 205));
+        FrameLayout.LayoutParams vp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+        vp.setMargins(0, 0, dp(56), dp(14));
+        stage.addView(version, vp);
+
+        options = optionsPanel();
+        options.setVisibility(View.GONE);
+        stage.addView(options, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(stage);
         root = load();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         if (root == null || !valid(new File(root))) root = autodetect();
         refresh();
     }
 
-    // A labelled switch under the status line, saved to config.txt when the player flips it.
-    Switch setting(String label) {
+    LinearLayout leftColumn() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView brand = text("PROJETO BELMANTE", 13, Color.rgb(205, 205, 210));
+        brand.setLetterSpacing(0.25f);
+        col.addView(brand);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(getResources().getIdentifier("launcher_logo", "drawable", getPackageName()));
+        logo.setAdjustViewBounds(true);
+        logo.setScaleType(ImageView.ScaleType.FIT_START);
+        LinearLayout.LayoutParams lg = new LinearLayout.LayoutParams(dp(330), -2);
+        lg.topMargin = dp(14);
+        col.addView(logo, lg);
+        TextView tag = text("Recompilacao do jogo do Switch para Android e PC", 14, Color.rgb(200, 200, 205));
+        tag.setPadding(0, dp(10), 0, 0);
+        col.addView(tag);
+        View push = new View(this);
+        col.addView(push, new LinearLayout.LayoutParams(1, 0, 1));
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(18), dp(12), dp(18), dp(12));
+        card.setBackground(rounded(CARD, 10));
+        statusTitle = text("", 20, Color.WHITE);
+        statusTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        statusLine = text("", 13, Color.rgb(190, 190, 196));
+        card.addView(statusTitle);
+        card.addView(statusLine);
+        col.addView(card, new LinearLayout.LayoutParams(dp(420), -2));
+        return col;
+    }
+
+    LinearLayout menu() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_VERTICAL);
+        play = entry("JOGAR", true, new View.OnClickListener() { public void onClick(View v) { act(); } });
+        col.addView(play, entryParams());
+        col.addView(entry("OPCOES", false, new View.OnClickListener() { public void onClick(View v) { showOptions(true); } }), entryParams());
+        col.addView(entry("ARQUIVOS DO JOGO", false, new View.OnClickListener() { public void onClick(View v) { pickFolder(); } }), entryParams());
+        col.addView(entry("SAIR", false, new View.OnClickListener() { public void onClick(View v) { finish(); } }), entryParams());
+        return col;
+    }
+
+    LinearLayout.LayoutParams entryParams() {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(52));
+        p.topMargin = dp(8);
+        return p;
+    }
+
+    // A menu entry: dark card, red-to-orange when it has the focus (D-pad) or is pressed.
+    Button entry(String label, boolean primary, View.OnClickListener click) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(20);
+        b.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        b.setTextColor(Color.WHITE);
+        b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        b.setPadding(dp(24), 0, dp(16), 0);
+        b.setStateListAnimator(null);
+        GradientDrawable hot = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[] {ORANGE, RED});
+        hot.setCornerRadius(dp(6));
+        StateListDrawable bg = new StateListDrawable();
+        bg.addState(new int[] {android.R.attr.state_focused}, hot);
+        bg.addState(new int[] {android.R.attr.state_pressed}, hot);
+        bg.addState(new int[] {}, primary ? hotDim() : rounded(CARD, 6));
+        b.setBackground(bg);
+        b.setOnClickListener(click);
+        if (primary) b.requestFocus();
+        return b;
+    }
+
+    GradientDrawable hotDim() {
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[] {Color.argb(230, 150, 90, 20), Color.argb(230, 130, 25, 25)});
+        g.setCornerRadius(dp(6));
+        return g;
+    }
+
+    GradientDrawable rounded(int color, int radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radiusDp));
+        return g;
+    }
+
+    View optionsPanel() {
+        FrameLayout dim = new FrameLayout(this);
+        dim.setBackgroundColor(Color.argb(200, 0, 0, 0));
+        dim.setClickable(true);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(28), dp(20), dp(28), dp(20));
+        box.setBackground(rounded(Color.argb(245, 24, 15, 17), 12));
+        TextView t = text("OPCOES", 22, Color.WHITE);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setLetterSpacing(0.2f);
+        box.addView(t);
+        ultrawide = setting(box, "Ultra wide (21:9, mais cenario nas laterais)");
+        docked = setting(box, "Docked (1080p). Desligado: portatil (720p, mais leve)");
+        Button close = entry("VOLTAR", false, new View.OnClickListener() { public void onClick(View v) { showOptions(false); } });
+        LinearLayout.LayoutParams cp = entryParams();
+        cp.topMargin = dp(16);
+        box.addView(close, cp);
+        firstOption = ultrawide;
+        dim.addView(box, new FrameLayout.LayoutParams(dp(520), -2, Gravity.CENTER));
+        return dim;
+    }
+
+    // A labelled switch in the options box, saved to config.txt when the player flips it.
+    Switch setting(ViewGroup into, String label) {
         Switch sw = new Switch(this);
         sw.setText(label);
         sw.setTextColor(Color.WHITE);
         sw.setTextSize(15);
-        sw.setPadding(0, dp(6), 0, dp(6));
+        sw.setPadding(dp(4), dp(10), dp(4), dp(10));
         sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             public void onCheckedChanged(CompoundButton b, boolean on) { if (!loading) saveSettings(); }
         });
-        ((LinearLayout) status.getParent()).addView(sw, new LinearLayout.LayoutParams(dp(420), ViewGroup.LayoutParams.WRAP_CONTENT));
+        into.addView(sw, new LinearLayout.LayoutParams(-1, -2));
         return sw;
+    }
+
+    void showOptions(boolean on) {
+        options.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (on) firstOption.requestFocus(); else play.requestFocus();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (options.getVisibility() == View.VISIBLE) showOptions(false); else super.onBackPressed();
+    }
+
+    @Override
+    public boolean onKeyDown(int code, KeyEvent e) {
+        if (code == KeyEvent.KEYCODE_BUTTON_B) {
+            onBackPressed();
+            return true;
+        }
+        return super.onKeyDown(code, e);
     }
 
     File configFile() { return root == null ? null : new File(root, "config.txt"); }
@@ -136,22 +281,34 @@ public class Home extends Activity {
             for (String l : keep) b.append(l).append('\n');
             o.write(b.toString().getBytes("UTF-8"));
         } catch (Exception e) {
-            status.setText("Nao consegui gravar as opcoes: " + e);
+            problem("Nao consegui gravar as opcoes: " + e);
         }
     }
 
     void refresh() {
         loadSettings();
         if (!Environment.isExternalStorageManager()) {
-            status.setText("Precisa de acesso a todos os arquivos.");
-            button.setText("Abrir pasta");
+            statusTitle.setText("⚠  Falta permissao");
+            statusTitle.setTextColor(Color.rgb(255, 190, 90));
+            statusLine.setText("Precisa de acesso a todos os arquivos para ler o jogo.");
+            play.setText("PERMITIR ACESSO");
         } else if (root != null) {
-            status.setText("Dados: " + root);
-            button.setText("Jogar");
+            statusTitle.setText("✔  Jogo pronto");
+            statusTitle.setTextColor(Color.rgb(120, 220, 120));
+            statusLine.setText(root);
+            play.setText("JOGAR");
         } else {
-            status.setText("Escolha a pasta do jogo (a que tem analysis e extract).");
-            button.setText("Abrir pasta");
+            statusTitle.setText("⚠  Jogo nao encontrado");
+            statusTitle.setTextColor(Color.rgb(255, 190, 90));
+            statusLine.setText("Escolha a pasta do jogo (a que tem analysis e extract).");
+            play.setText("ABRIR PASTA");
         }
+    }
+
+    void problem(String why) {
+        statusTitle.setText("⚠  Algo deu errado");
+        statusTitle.setTextColor(Color.rgb(255, 150, 120));
+        statusLine.setText(why);
     }
 
     void act() {
@@ -181,11 +338,9 @@ public class Home extends Activity {
         File f = new File(vol.equals("primary") ? STORAGE : "/storage/" + vol, sub);
         File r = resolve(f);
         if (r == null) {
-            status.setText("Nao encontrei os dados em\n" + f.getPath());
-            status.setTextColor(Color.rgb(255, 170, 120));
+            problem("Nao encontrei os dados em " + f.getPath());
             return;
         }
-        status.setTextColor(Color.WHITE);
         root = r.getPath();
         save(root);
         refresh();
@@ -226,7 +381,7 @@ public class Home extends Activity {
         try (FileOutputStream o = new FileOutputStream(choiceFile())) {
             o.write(path.getBytes("UTF-8"));
         } catch (Exception e) {
-            status.setText("Nao consegui gravar a escolha: " + e);
+            problem("Nao consegui gravar a escolha: " + e);
         }
     }
 

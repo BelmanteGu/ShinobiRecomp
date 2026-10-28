@@ -298,6 +298,17 @@ const ShaderInfo* shader_for(uint64_t code_host, uint64_t control) {
         log("nvn: shader %s %s: %zu bindings, %zu inputs, %zu outputs, c[1] %u bytes", hash.c_str(),
             stage_name(info->stage), info->refl.bindings.size(), info->refl.inputs.size(), info->refl.outputs.size(),
             uint32_t(info->constants.size()));
+    {  // tools/shinobi_shaders.py lists the hashes the translator warned about (an unresolved bindless handle samples nothing)
+        static std::string warned;
+        static bool warned_read = false;
+        if (!warned_read) {
+            warned_read = true;
+            read_whole(dir + "warnings.txt", warned);
+        }
+        if (warned.find(hash) != std::string::npos)
+            log("nvn: shader %s %s was translated with a warning (unresolved bindless handle)", hash.c_str(),
+                stage_name(info->stage));
+    }
     info->dynamic_uniforms = dynamic_uniform_bindings(info.get());
     info->written_storage = written_storage_bindings(info.get());
     info->masks_known = true;

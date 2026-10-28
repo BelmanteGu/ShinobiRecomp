@@ -148,6 +148,10 @@ def main() -> int:
                 print(f"patched {spv.name}: LocalInvocationId in a vertex stage -> Private zero")
             done += 1
         rows = merge_results(out / "results.tsv", spirv / "results.tsv")
+    results = spirv / "results.tsv"
+    if results.exists():  # hashes with translator warnings, read by the runtime (nvn_shaders.cpp) to log their use
+        warned = [l.split("\t")[0] for l in results.read_text().splitlines()[1:] if len(l.split("\t")) > 8 and l.split("\t")[8]]
+        (spirv / "warnings.txt").write_text("\n".join(warned) + "\n")
     print(f"merged {done} .spv, {rows} result rows into {spirv}")
     return 0
 
