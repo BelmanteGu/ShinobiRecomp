@@ -225,7 +225,7 @@ size_t touch_overlay(OverlayShape* out, size_t max) {
         if (t.left) stick = &t;
         held |= t.button;
     }
-    for (size_t i = 0; i < n && k < max; i++) out[k++] = {b[i].x, b[i].y, b[i].r, (held & b[i].button ? 0.5f : 0.2f) + 2.f * b[i].label};
+    for (size_t i = 0; i < n && k < max; i++) out[k++] = {b[i].x, b[i].y, b[i].r, (held & b[i].button ? 0.5f : 0.2f) + 2.f * b[i].label + 512.f * b[i].word};
     if (stick && k + 2 <= max) {
         float r = 0.12f, dx = (stick->x - stick->x0) / g_h, dy = (stick->y - stick->y0) / g_h;
         float len = std::hypot(dx, dy), s = len > r ? r / len : 1.f;

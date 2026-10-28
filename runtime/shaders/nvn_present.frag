@@ -6,7 +6,8 @@
 // label is up to two characters of the 5x7 font below (1 A, 2 B, 3 X, 4 Y, 5 L, 6 R, 7 Z, 8 +, 9 -): code = c1 + 16 * c2.
 // A circle with a label is a button (opacity above 0.35: pressed); without one it is a part of the stick: its opacity
 // says which (0.14 base, 0.45 thumb under the finger, 0.08 or 0.10 the hint of where the stick goes).
-// Look: the game's own UI, black ink with red brush edges, white lettering, a hot orange-red when pressed.
+// A word code (512 * id) rides in the opacity too: a small word to the left of the button says what it does.
+// Look: translucent red circles, white letters.
 layout(set = 0, binding = 0) uniform sampler2D src;
 layout(set = 0, binding = 1) uniform Overlay {
     vec4 shape[32];
@@ -38,16 +39,55 @@ bool glyph_pixel(uint ch, ivec2 cell) {
     return ((kFont[ch * 7u + uint(cell.y)] >> uint(4 - cell.x)) & 1u) != 0u;
 }
 
-const vec3 INK = vec3(0.045, 0.028, 0.035);
-const vec3 RED = vec3(0.84, 0.12, 0.11);
-const vec3 HOT = vec3(1.0, 0.52, 0.12);
+const uint kLet[182] = uint[182](
+    14u,17u,17u,31u,17u,17u,17u,  // A
+    0u,0u,0u,0u,0u,0u,0u,  // B
+    14u,17u,16u,16u,16u,17u,14u,  // C
+    0u,0u,0u,0u,0u,0u,0u,  // D
+    31u,16u,16u,30u,16u,16u,31u,  // E
+    31u,16u,16u,30u,16u,16u,16u,  // F
+    0u,0u,0u,0u,0u,0u,0u,  // G
+    0u,0u,0u,0u,0u,0u,0u,  // H
+    14u,4u,4u,4u,4u,4u,14u,  // I
+    0u,0u,0u,0u,0u,0u,0u,  // J
+    17u,18u,20u,24u,20u,18u,17u,  // K
+    16u,16u,16u,16u,16u,16u,31u,  // L
+    0u,0u,0u,0u,0u,0u,0u,  // M
+    17u,25u,21u,19u,17u,17u,17u,  // N
+    14u,17u,17u,17u,17u,17u,14u,  // O
+    30u,17u,17u,30u,16u,16u,16u,  // P
+    0u,0u,0u,0u,0u,0u,0u,  // Q
+    30u,17u,17u,30u,20u,18u,17u,  // R
+    0u,0u,0u,0u,0u,0u,0u,  // S
+    31u,4u,4u,4u,4u,4u,4u,  // T
+    17u,17u,17u,17u,17u,17u,14u,  // U
+    0u,0u,0u,0u,0u,0u,0u,  // V
+    0u,0u,0u,0u,0u,0u,0u,  // W
+    0u,0u,0u,0u,0u,0u,0u,  // X
+    0u,0u,0u,0u,0u,0u,0u,  // Y
+    0u,0u,0u,0u,0u,0u,0u);  // Z
+// Words under the buttons (1 FRACO: weak attack, 2 FORTE: strong attack, 3 PULAR, 4 KUNAI, 5 ROLAR), letters 1..26, 8 per word.
+const uint kWord[64] = uint[64](0u,0u,0u,0u,0u,0u,0u,0u,6u,18u,1u,3u,15u,0u,0u,0u,6u,15u,18u,20u,5u,0u,0u,0u,16u,21u,12u,1u,18u,0u,0u,0u,11u,21u,14u,1u,9u,0u,0u,0u,18u,15u,12u,1u,18u,0u,0u,0u,0u,0u,0u,0u,0u,0u,0u,0u,0u,0u,0u,0u,0u,0u,0u,0u);
 
-// A brush-painted edge: the radius wobbles a little with the angle (different for each circle).
-float painted(vec2 q, float r, float seed) {
-    float ang = atan(q.y, q.x);
-    float n = 0.5 * sin(ang * 7.0 + seed * 41.0) + 0.3 * sin(ang * 13.0 + seed * 23.0) + 0.2 * sin(ang * 29.0 + seed * 7.0);
-    return r * (1.0 + 0.045 * n);
+bool letter_pixel(uint l, ivec2 cell) {
+    if (l == 0u || cell.x < 0 || cell.x > 4 || cell.y < 0 || cell.y > 6) return false;
+    return ((kLet[(l - 1u) * 7u + uint(cell.y)] >> uint(4 - cell.x)) & 1u) != 0u;
 }
+
+// The word is drawn right-aligned to x = ex, centred on y = ey (cells of cs target heights); true on a lit pixel.
+bool word_pixel(uint word, vec2 q, float ex, float ey, float cs) {
+    uint n = 0u;
+    while (n < 8u && kWord[word * 8u + n] != 0u) n++;
+    if (n == 0u) return false;
+    vec2 t = vec2(q.x - (ex - (float(n) * 6.0 - 1.0) * cs), q.y - (ey - 3.5 * cs)) / cs;
+    ivec2 cell = ivec2(floor(t));
+    if (cell.x < 0 || cell.y < 0 || cell.y > 6) return false;
+    uint k = uint(cell.x) / 6u;
+    if (k >= n) return false;
+    return letter_pixel(kWord[word * 8u + k], ivec2(cell.x - int(k) * 6, cell.y));
+}
+
+const vec3 RED = vec3(0.93, 0.13, 0.12);
 
 void main() {
     vec2 up = mat2(p.rot.xy, p.rot.zw) * uv + p.off.xy;
@@ -58,46 +98,36 @@ void main() {
     int n = int(p.off.z);
     for (int i = 0; i < n; i++) {
         vec4 s = ov.shape[i];
-        float code = floor(s.w * 0.5 + 0.001);
-        float a = s.w - 2.0 * code;
+        float word = floor(s.w / 512.0);
+        float rest = s.w - 512.0 * word;
+        float code = floor(rest * 0.5 + 0.001);
+        float a = rest - 2.0 * code;
         vec2 q = vec2((up.x - s.x) * p.off.w, up.y - s.y);
         float d = length(q);
-        float r = painted(q, s.z, s.x + s.y);
-        if (code > 0.5) {  // a button
-            bool pressed = a > 0.35;
-            if (d < r + 0.010 && d >= r) c = mix(c, INK, 0.45);  // soft shadow
-            if (d < r) {
-                c = mix(c, pressed ? RED : INK, pressed ? 0.88 : 0.62);
-                float ring = abs(d - r * 0.90);
-                if (ring < 0.0055) c = mix(c, pressed ? HOT : RED, 0.95);
-                else if (abs(d - r * 0.78) < 0.0022) c = mix(c, pressed ? HOT : RED, 0.45);
-            }
-            if (d < r) {
-                uint c1 = uint(code) & 15u, c2 = uint(code) >> 4;
-                uint chars = c2 == 0u ? 1u : 2u;
-                float cs = s.z * (chars == 1u ? 0.17 : 0.10);  // one font pixel: one character fills the circle, two fit in it
-                float width = (float(chars) * 6.0 - 1.0) * cs;
-                vec2 t = vec2(q.x + width * 0.5, q.y + 3.5 * cs) / cs;
-                ivec2 cell = ivec2(floor(t));
-                bool on = false;
-                if (cell.x >= 0 && cell.x < 5) on = glyph_pixel(c1, cell);
-                else if (chars == 2u && cell.x >= 6 && cell.x < 11) on = glyph_pixel(c2, ivec2(cell.x - 6, cell.y));
-                if (on) c = vec3(1.0);
-            }
-        } else if (a > 0.3) {  // the thumb: a red disc with a pale rim
-            if (d < r) {
-                c = mix(c, RED, 0.85);
-                if (d > r * 0.80) c = mix(c, vec3(1.0, 0.92, 0.85), 0.9);
-            }
-        } else if (a > 0.12) {  // the stick's base: ink disc, red rim, four ticks
-            if (d < r) {
-                c = mix(c, INK, 0.50);
-                if (abs(d - r * 0.96) < 0.0045) c = mix(c, RED, 0.9);
-                vec2 m = abs(q) / max(d, 1e-5);
-                if (d > r * 0.70 && d < r * 0.86 && (m.x > 0.97 || m.y > 0.97)) c = mix(c, RED, 0.8);
-            }
-        } else {  // where the stick goes: a faint red ring
-            if (abs(d - r) < 0.004) c = mix(c, RED, 0.45);
+        if (d < s.z)
+            c = mix(c, RED, min(1.0, a * 1.5));
+        else if (d < s.z + 0.005)
+            c = mix(c, RED, min(1.0, a * 3.0));
+        if (code > 0.5 && d < s.z) {
+            uint c1 = uint(code) & 15u, c2 = uint(code) >> 4;
+            uint chars = c2 == 0u ? 1u : 2u;
+            float cs = s.z * (chars == 1u ? 0.26 : 0.15);  // one font pixel: one character fills the circle, two fit in it
+            float width = (float(chars) * 6.0 - 1.0) * cs;
+            vec2 t = vec2(q.x + width * 0.5, q.y + 3.5 * cs) / cs;
+            ivec2 cell = ivec2(floor(t));
+            bool on = false;
+            if (cell.x >= 0 && cell.x < 5) on = glyph_pixel(c1, cell);
+            else if (chars == 2u && cell.x >= 6 && cell.x < 11) on = glyph_pixel(c2, ivec2(cell.x - 6, cell.y));
+            if (on) c = vec3(1.0);
+        }
+        if (word > 0.5) {
+            float cs = 0.0036;  // small: 7 cells are about 2.5% of the screen height
+            float ex = -(s.z + 0.012) * 1.0;                          // right edge of the word, left of the circle (x in heights)
+            vec2 w = q;
+            bool on = word_pixel(uint(word), w, ex, 0.0, cs);
+            bool shadow = word_pixel(uint(word), w - vec2(cs, cs), ex, 0.0, cs);
+            if (on) c = vec3(1.0);
+            else if (shadow) c = mix(c, vec3(0.0), 0.8);
         }
     }
     color = vec4(c, 1.0);
