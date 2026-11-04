@@ -204,6 +204,17 @@ if(ANDROID)
         COMPILE_DEFINITIONS "ANativeActivity_onCreate=glue_ANativeActivity_onCreate")
     # mediandk: AMediaExtractor/AMediaCodec for the Castlevania videos (games/castlevania/video_libmovie.cpp).
     target_link_libraries(${NX_GAME} PRIVATE game_main game_sdk android log aaudio mediandk)
+    # libopus built into the app (hwopus music: runtime/src/hle_opus.cpp); the clone is private/third_party/opus (tag v1.5.2).
+    if(EXISTS "${CMAKE_SOURCE_DIR}/private/third_party/opus/CMakeLists.txt")
+        set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+        set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+        set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+        set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+        add_subdirectory(private/third_party/opus ${CMAKE_BINARY_DIR}/opus EXCLUDE_FROM_ALL)
+        target_link_libraries(${NX_GAME} PRIVATE opus)
+        target_compile_definitions(${NX_GAME} PRIVATE NX_STATIC_OPUS=1)
+        target_include_directories(${NX_GAME} PRIVATE private/third_party/opus/include)
+    endif()
     target_compile_options(${NX_GAME} PRIVATE -fvisibility=hidden -fno-semantic-interposition -march=armv8.2-a+crypto)
     # The glue's ANativeActivity_onCreate must be exported. 16 KB page alignment: Android 15+ devices with 16 KB pages.
     target_link_options(${NX_GAME} PRIVATE -u ANativeActivity_onCreate -Wl,-z,max-page-size=16384)

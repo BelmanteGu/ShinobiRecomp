@@ -22,13 +22,15 @@ mkdir -p "$VULKAN_SDK" && ln -sfn "$vkinc" "$VULKAN_SDK/Include"
 cmake --build "$build" --target shinobi -j"$(getconf _NPROCESSORS_ONLN)"
 rm -rf "$out" && mkdir -p "$out/lib/arm64-v8a"
 "$ndk/toolchains/llvm/prebuilt/$host/bin/llvm-strip" --strip-unneeded -o "$out/lib/arm64-v8a/libshinobi.so" "$build/libshinobi.so"
-# Launcher (Home.java -> classes.dex) and the icon
+# Launcher (games/shinobi/java: the shared design system io.github.belmantegu.ds + LauncherActivity -> classes.dex), the
+# resources (R.java is generated from them) and the assets (launcher/logo.png, background.jpg)
 jar="$sdk/platforms/android-35/android.jar"
-rm -rf "$out/java" "$out/res.zip" && mkdir -p "$out/java"
-javac -nowarn -source 11 -target 11 -cp "$jar" -d "$out/java" games/shinobi/java/io/github/belmantegu/shinobirecomp/*.java 2>&1 | grep -v "^Note\|warning" || true
-"$bt/d8" --release --min-api 30 --lib "$jar" --output "$out" $(find "$out/java" -name '*.class')
+rm -rf "$out/java" "$out/gen" "$out/res.zip" && mkdir -p "$out/java" "$out/gen"
 "$bt/aapt2" compile --dir games/shinobi/res -o "$out/res.zip"
-"$bt/aapt2" link -o "$out/base.apk" -I "$jar" --manifest games/shinobi/AndroidManifest.xml "$out/res.zip"
+"$bt/aapt2" link -o "$out/base.apk" -I "$jar" --manifest games/shinobi/AndroidManifest.xml --java "$out/gen" \
+    -A games/shinobi/assets "$out/res.zip"
+javac -nowarn -source 11 -target 11 -cp "$jar" -d "$out/java" $(find games/shinobi/java "$out/gen" -name '*.java') 2>&1 | grep -v "^Note\|warning" || true
+"$bt/d8" --release --min-api 30 --lib "$jar" --output "$out" $(find "$out/java" -name '*.class')
 (cd "$out" && zip -q -9 base.apk lib/arm64-v8a/libshinobi.so classes.dex)
 "$bt/zipalign" -f -p 4 "$out/base.apk" "$out/aligned.apk"
 ks="$HOME/.android/debug.keystore"

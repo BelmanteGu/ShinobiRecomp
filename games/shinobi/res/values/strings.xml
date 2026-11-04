@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Shinobi (recomp)</string>
+    <string name="home_presents">PROJETO BELMANTE</string>
+    <string name="home_title">SHINOBI\nART OF VENGEANCE</string>
+    <string name="home_subtitle">Vulkan nativo · Android</string>
+    <string name="menu_play">Jogar</string>
+    <string name="menu_options">Opções</string>
+    <string name="menu_files">Arquivos do jogo</string>
+    <string name="menu_quit">Sair</string>
+    <string name="version">Versão %1$s</string>
+    <string name="state_ready">Jogo pronto</string>
+    <string name="state_missing">Jogo não encontrado</string>
+    <string name="state_perm">Falta permissão</string>
+    <string name="card_ready">%1$s</string>
+    <string name="card_perm">Precisa de acesso a todos os arquivos para ler o jogo.</string>
+    <string name="card_missing">Escolha a pasta do jogo (a que tem analysis e extract).</string>
+    <string name="play_locked">Precisa dos arquivos</string>
+    <string name="allow_access">Permitir acesso</string>
+    <string name="import_zip">Importar .zip dos dados</string>
+    <string name="importing">Importando os dados do jogo…</string>
+    <string name="import_done">Dados importados</string>
+    <string name="import_failed">Não consegui importar: %1$s</string>
+    <string name="choose_folder">Escolher pasta</string>
+    <string name="detail_files">Arquivos do jogo</string>
+    <string name="detail_folder">Pasta do jogo</string>
+    <string name="copied">Copiado</string>
+    <string name="error_folder">Não encontrei os dados em %1$s</string>
+    <string name="error_save">Não consegui gravar: %1$s</string>
+    <string name="channels_caption">SIGA OS CANAIS</string>
+    <string name="channels_open">Abrir %1$s no app do YouTube ou no navegador?</string>
+    <string name="link_fail">Não consegui abrir %1$s</string>
+    <string name="tab_game">Jogo</string>
+    <string name="tab_game_sub">Tela e controles</string>
+    <string name="opt_ultrawide">Ultra wide</string>
+    <string name="opt_ultrawide_sub">21:9, mais cenário nas laterais (NX_DISPLAY_RES).</string>
+    <string name="opt_docked">Docked (1080p)</string>
+    <string name="opt_docked_sub">Desligado: portátil (720p, mais leve).</string>
+    <string name="opt_xbox">Botões padrão Xbox</string>
+    <string name="opt_xbox_sub">Troca A/B e X/Y para o layout do Xbox em vez do Switch.</string>
+</resources>

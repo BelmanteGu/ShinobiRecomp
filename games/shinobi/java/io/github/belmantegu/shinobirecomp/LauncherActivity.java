@@ -1,0 +1,368 @@
+package io.github.belmantegu.shinobirecomp;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.content.res.Resources;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.DocumentsContract;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.widget.FrameLayout;
+
+import io.github.belmantegu.ds.android.DsConfig;
+import io.github.belmantegu.ds.android.DsDialog;
+import io.github.belmantegu.ds.android.DsKit;
+import io.github.belmantegu.ds.android.HomeScreen;
+import io.github.belmantegu.ds.android.HomeUi;
+import io.github.belmantegu.ds.android.Notice;
+import io.github.belmantegu.ds.android.OptionsPanel;
+import io.github.belmantegu.ds.core.DsMetrics;
+import io.github.belmantegu.ds.core.GameTheme;
+import io.github.belmantegu.ds.core.HomeSpec;
+import io.github.belmantegu.ds.core.OptionSpec;
+import io.github.belmantegu.ds.core.OptionsEngine;
+import io.github.belmantegu.ds.core.OptionsEnv;
+import io.github.belmantegu.ds.core.TabSpec;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * The home screen in the family's design system (the split layout, like Ultra Street Fighter IV and Diablo III):
+ * logo, channels and the state of the game files on the left, Play / Options / Game files / Quit on the right, over
+ * the key art. Play starts android.app.NativeActivity (libshinobi.so). Without the all-files permission it asks for
+ * it; without the data it asks for the folder (ACTION_OPEN_DOCUMENT_TREE). The chosen folder is saved to
+ * <files>/data_root.txt (GameFolder) and the Options go to <folder>/config.txt (ConfigStore).
+ */
+public class LauncherActivity extends Activity {
+    private static final int PICK_FOLDER = 1, PICK_ZIP = 2;
+    private volatile boolean importing;
+
+    private HomeUi ui;
+    private HomeScreen screen;
+    private OptionsPanel options;
+    private VideoBackground background;
+    private Notice toast;
+    private GameFolder folder;
+    private final ConfigStore config = new ConfigStore();
+    private String root;
+    private boolean permitted;
+    private int lastStick;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        DsConfig.install(GameTheme.shinobi(), new DsConfig.Fonts() {
+            @Override public Typeface title(android.content.Context c) { return c.getResources().getFont(R.font.anton); }
+
+            @Override public Typeface body(android.content.Context c) { return c.getResources().getFont(R.font.barlow_semi_condensed_semibold); }
+        });
+        ui = new HomeUi(this);
+        folder = new GameFolder(this);
+        root = folder.load();
+
+        FrameLayout base = new FrameLayout(this);
+        base.setBackgroundColor(ui.theme.bg);
+        background = new VideoBackground(this, ui);
+        background.addTo(base, true);
+        FrameLayout stage = ui.stage(base);
+
+        HomeSpec spec = new HomeSpec();
+        spec.kicker = getString(R.string.home_presents);
+        spec.subtitle = getString(R.string.home_subtitle);
+        spec.title = getString(R.string.home_title);
+        spec.logoAsset = "launcher/logo.png";
+        spec.version = getString(R.string.version, versionName());
+        spec.hintSelect = getString(R.string.ds_hint_select);
+        spec.hintBack = getString(R.string.ds_hint_back);
+        spec.details = getString(R.string.ds_details);
+        spec.menuRight = true;
+        spec.item("play", "play", getString(R.string.menu_play), "")
+                .item("options", "sliders-horizontal", getString(R.string.menu_options), "")
+                .item("files", "folder-open", getString(R.string.menu_files), ".zip")
+                .item("quit", "log-out", getString(R.string.menu_quit), "");
+        screen = new HomeScreen(ui, stage, spec, new HomeScreen.Listener() {
+            @Override public void onItem(int index) { activate(index); }
+            @Override public void onDetails() { showDetails(); }
+            @Override public void onPrimary() { primaryAction(); }
+        });
+        ChannelsGroup channels = new ChannelsGroup(this, DsKit.of(ui));
+        if (!screen.setExtra(channels.flow(true))) channels.flow(false);
+
+        options = new OptionsPanel(ui, new OptionsEngine(tabs(), config, new Env()), getString(R.string.version, versionName()), new OptionsPanel.Host() {
+            @Override public void onAction(String key) {}
+            @Override public void onChanged(String key) { if (!config.hasFolder()) say(getString(R.string.card_missing)); }
+            @Override public void onClosed() {}
+            @Override public void say(String message) { LauncherActivity.this.say(message); }
+            @Override public boolean restartNeeded() { return false; }
+        });
+        base.addView(options, new FrameLayout.LayoutParams(-1, -1));
+        toast = new Notice(DsKit.of(ui), ui, Notice.Variant.INFO).compact();
+        toast.setAlpha(0);
+        FrameLayout.LayoutParams toastLp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        toastLp.bottomMargin = ui.gap.bottom + ui.px(DsMetrics.MARGIN);
+        base.addView(toast, toastLp);
+
+        setContentView(base);
+        hideSystemBars(base);
+    }
+
+    /** The one Options tab: the switches that become NX_ lines in config.txt. */
+    private static List<TabSpec> tabs() {
+        return Collections.singletonList(new TabSpec("game", "gamepad-2",
+                OptionSpec.bool("ultrawide").def("0").icon("monitor"),
+                OptionSpec.bool("docked").def("0").icon("gauge"),
+                OptionSpec.bool("xbox").def("0").icon("gamepad-2")));
+    }
+
+    private static final class Env implements OptionsEnv {
+        @Override public boolean flag(String name) { return true; }
+        @Override public String external(String key) { return null; }
+        @Override public boolean restartPending(String key) { return false; }
+        @Override public List<OptionSpec.Choice> choices(String key) { return new ArrayList<>(); }
+        @Override public String disabledReason(String key) { return null; }
+        @Override public String cardSub(String key, int index) { return ""; }
+    }
+
+    private String versionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return "?";
+        }
+    }
+
+    // ---- Menu ----
+
+    private static final String[] ITEMS = {"play", "options", "files", "quit"};
+
+    private void activate(int item) {
+        switch (ITEMS[item]) {
+            case "play":
+                if (permitted && root != null) startGame();
+                else primaryAction();
+                break;
+            case "options":
+                if (options.isOpen()) options.dismiss();
+                else options.show();
+                break;
+            case "files": filesMenu(); break;
+            case "quit": finishAffinity(); break;
+            default: break;
+        }
+    }
+
+    private void say(String message) {
+        toast.set(message, "");
+        toast.bringToFront();
+        toast.animate().cancel();
+        toast.setAlpha(1);
+        toast.animate().alpha(0).setStartDelay(1600).setDuration(300).start();
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (options.isOpen()) return options.onKey(keyCode, event.getRepeatCount() > 0);
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_UP: screen.select(screen.selected() - 1); return true;
+            case KeyEvent.KEYCODE_DPAD_DOWN: screen.select(screen.selected() + 1); return true;
+            case KeyEvent.KEYCODE_BUTTON_A:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_SPACE:
+                activate(screen.selected());
+                return true;
+            default: return super.onKeyDown(keyCode, event);
+        }
+    }
+
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent e) {
+        if (options.isOpen() && options.onMotion(e)) return true;
+        if ((e.getSource() & InputDevice.SOURCE_JOYSTICK) != 0 && e.getAction() == MotionEvent.ACTION_MOVE) {
+            float y = e.getAxisValue(MotionEvent.AXIS_Y), hat = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
+            int dir = (y < -.6f || hat < -.5f) ? -1 : (y > .6f || hat > .5f) ? 1 : 0;
+            if (dir != lastStick && dir != 0) screen.select(screen.selected() + dir);
+            lastStick = dir;
+            return true;
+        }
+        return super.onGenericMotionEvent(e);
+    }
+
+    private void hideSystemBars(View v) {
+        WindowInsetsController c = v.getWindowInsetsController();
+        if (c != null) {
+            c.hide(WindowInsets.Type.systemBars());
+            c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (options.isOpen()) options.onKey(KeyEvent.KEYCODE_BACK, false);
+        else super.onBackPressed();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        background.resume();
+        if (root == null || !GameFolder.valid(new File(root))) root = folder.autodetect();
+        refresh();
+    }
+
+    @Override
+    protected void onPause() {
+        background.pause();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        background.release();
+        super.onDestroy();
+    }
+
+    // ---- State of the game files ----
+
+    private void refresh() {
+        // Data imported from the .zip sits in the app's own folder: no all-files access needed.
+        permitted = Environment.isExternalStorageManager() || (root != null && root.startsWith(getFilesDir().getPath()));
+        if (importing) return;
+        config.setFolder(permitted ? root : null);
+        screen.setLocked(0, permitted && root != null ? null : getString(R.string.play_locked));
+        if (!permitted) {
+            screen.setCard("lock", Notice.Variant.WARN, getString(R.string.state_perm), getString(R.string.card_perm),
+                    "shield-check", getString(R.string.allow_access));
+        } else if (root == null) {
+            screen.setCard("folder-search", Notice.Variant.WARN, getString(R.string.state_missing), getString(R.string.card_missing),
+                    "folder-open", getString(R.string.choose_folder));
+        } else {
+            screen.setBar(Notice.Variant.OK, getString(R.string.state_ready), root, null);
+        }
+        options.refresh();
+    }
+
+    private void primaryAction() {
+        if (!permitted) {
+            startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName())));
+        } else if (root == null) {
+            filesMenu();
+        } else {
+            showDetails();
+        }
+    }
+
+    private void showDetails() {
+        GameTheme t = screen.theme();
+        boolean ok = permitted && root != null;
+        DsDialog.Builder d = DsDialog.with(this).icon(ok ? "info" : "triangle-alert").title(getString(R.string.ds_details)).wide();
+        d.row(getString(R.string.detail_files), getString(ok ? R.string.state_ready : permitted ? R.string.state_missing : R.string.state_perm), ok ? t.ok : t.warn);
+        if (root != null) {
+            final String path = root;
+            d.rowAction(getString(R.string.detail_folder), path, "copy", getString(R.string.ds_copy), () -> {
+                android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("game folder", path));
+                say(getString(R.string.copied));
+            });
+        }
+        d.button("folder-open", getString(R.string.choose_folder), this::pickFolder);
+        d.button("x", getString(R.string.ds_close), null).show();
+    }
+
+    // ---- Starting the game ----
+
+    private void startGame() {
+        try {
+            folder.save(root);
+        } catch (java.io.IOException e) {
+            DsDialog.alert(this, getString(R.string.error_save, e.getMessage()));
+            return;
+        }
+        Intent i = new Intent();
+        i.setClassName(this, "android.app.NativeActivity");
+        startActivity(i);
+        finish();
+    }
+
+    /** "Arquivos do jogo": the data .zip is imported into the app (no permission needed), or a folder is picked. */
+    private void filesMenu() {
+        if (importing) return;
+        DsDialog.with(this).icon("folder-open").title(getString(R.string.menu_files))
+                .button("archive", getString(R.string.import_zip), this::pickZip)
+                .button("folder-open", getString(R.string.choose_folder), this::pickFolder)
+                .button("x", getString(R.string.ds_close), null).show();
+    }
+
+    private void pickZip() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"application/zip", "application/x-zip-compressed", "application/octet-stream"});
+        startActivityForResult(i, PICK_ZIP);
+    }
+
+    private void importZip(Uri uri) {
+        importing = true;
+        screen.setBar(Notice.Variant.INFO, getString(R.string.importing), "0%", null);
+        new Thread(() -> {
+            final long[] last = {0};
+            try {
+                File dest = ZipImport.run(this, uri, (done, total) -> {
+                    long now = System.currentTimeMillis();
+                    if (now - last[0] < 500) return;
+                    last[0] = now;
+                    final String text = total > 0 ? (done * 100 / total) + "%  (" + (done >> 20) + " / " + (total >> 20) + " MB)" : (done >> 20) + " MB";
+                    runOnUiThread(() -> screen.setBar(Notice.Variant.INFO, getString(R.string.importing), text, null));
+                });
+                runOnUiThread(() -> {
+                    root = dest.getPath();
+                    try { folder.save(root); } catch (java.io.IOException e) { DsDialog.alert(this, getString(R.string.error_save, e.getMessage())); }
+                    importing = false;
+                    refresh();
+                    say(getString(R.string.import_done));
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    importing = false;
+                    refresh();
+                    DsDialog.alert(this, getString(R.string.import_failed, String.valueOf(e.getMessage())));
+                });
+            }
+        }, "zip-import").start();
+    }
+
+    private void pickFolder() { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER); }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == PICK_ZIP && result == RESULT_OK && data != null && data.getData() != null) {
+            importZip(data.getData());
+            return;
+        }
+        if (request != PICK_FOLDER || result != RESULT_OK || data == null || data.getData() == null) return;
+        File picked = GameFolder.fromTreeId(DocumentsContract.getTreeDocumentId(data.getData()));
+        File r = GameFolder.resolve(picked);
+        if (r == null) {
+            DsDialog.alert(this, getString(R.string.error_folder, picked.getPath()));
+            return;
+        }
+        root = r.getPath();
+        try {
+            folder.save(root);
+        } catch (java.io.IOException e) {
+            DsDialog.alert(this, getString(R.string.error_save, e.getMessage()));
+        }
+        refresh();
+    }
+}

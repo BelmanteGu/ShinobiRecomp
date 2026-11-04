@@ -19,8 +19,8 @@ printf 'NX_DISPLAY_RES=off\nNX_HANDHELD=1\n' > "$STAGE/Shinobi/config.txt"
 cat > "$STAGE/Shinobi/LEIA-ME.txt" <<'T'
 Shinobi: Art of Vengeance (recomp) - dados do jogo
 1. Extraia este zip no celular (por exemplo em Download): vai sair a pasta "Shinobi".
-2. Abra o app "Shinobi (recomp)", toque em "Abrir pasta" e escolha a pasta "Shinobi" (a que tem analysis, extract e spirv).
-3. Toque em "Jogar". Ultra wide e Docked se ligam na propria tela inicial.
+2. Abra o app "Shinobi (recomp)", toque em "Arquivos do jogo" e escolha a pasta "Shinobi" (a que tem analysis, extract e spirv).
+3. Toque em "Jogar". Ultra wide, Docked e Botoes padrao Xbox ficam em "Opcoes".
 Estes arquivos vem do seu proprio jogo: nao compartilhe.
 T
 rm -f "$OUT"

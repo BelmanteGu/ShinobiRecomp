@@ -49,6 +49,7 @@
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaExtractor.h>
 #include <media/NdkMediaFormat.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #elif !defined(_WIN32) && __has_include(<libavformat/avformat.h>) && __has_include(<libavcodec/avcodec.h>)
@@ -822,10 +823,19 @@ bool exb_track(ExtractorHost* e, int i, uint64_t out) {
     int64_t l = 0;
     if (AMediaFormat_getString(f, "mime", &s) && s) md_set_str(out, "mime", s);
     md_set_i64(out, "durationUs", AMediaFormat_getInt64(f, "durationUs", &l) ? l : e->duration);
+    // The keys the FFmpeg backend always fills. A WebM track (the game's VP8 clips) has no frame-rate, bit-rate or language
+    // on the NDK extractor, and Unity drops the clip right after Decoder::Start without them (the cutscene never shows).
+    const bool video = AMediaFormat_getString(f, "mime", &s) && s && !std::strncmp(s, "video/", 6);
     if (AMediaFormat_getInt32(f, "bitrate", &v)) md_set_i32(out, "bit-rate", v);
+    else if (e->duration > 0 && e->bk.fd >= 0) {
+        struct stat sb{};
+        if (fstat(e->bk.fd, &sb) == 0) md_set_i32(out, "bit-rate", int32_t(std::min<int64_t>(int64_t(sb.st_size) * 8000000 / e->duration, INT32_MAX)));
+    }
     for (const char* k : {"width", "height", "frame-rate", "channel-count", "sample-rate"})
         if (AMediaFormat_getInt32(f, k, &v)) md_set_i32(out, k, v);
+        else if (video && !std::strcmp(k, "frame-rate")) md_set_i32(out, k, 30);
     if (AMediaFormat_getString(f, "language", &s) && s) md_set_str(out, "media-language", s);
+    else md_set_str(out, "media-language", "eng");
     AMediaFormat_delete(f);
     return true;
 }
@@ -1286,8 +1296,11 @@ std::atomic<bool> g_eos_seen{false};  // set when Unity acquires the end-of-stre
 
 template <HleFn F>
 void traced(CPU& c) {
-    if (g_eos_seen.load(std::memory_order_relaxed) && trace())
+    static std::atomic<int> early{0};  // NX_VIDEO_TRACE: the first calls too, to see what Unity asks before the first frame
+    if (trace() && g_eos_seen.load(std::memory_order_relaxed))
         log("video: after end of stream: %s from %s", hle_current_name(), describe(c.x[30]).c_str());
+    else if (trace() && early.fetch_add(1) < 300)
+        log("video: call %s from %s", hle_current_name(), describe(c.x[30]).c_str());
     F(c);
 }
 

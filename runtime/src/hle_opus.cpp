@@ -12,6 +12,10 @@
 
 #include "ipc.h"
 
+#ifdef NX_STATIC_OPUS
+#include <opus.h>
+#endif
+
 namespace nx {
 namespace {
 
@@ -27,7 +31,14 @@ const OpusApi& opus_api() {
     static OpusApi api;
     static std::once_flag once;
     std::call_once(once, [] {
-#ifndef _WIN32
+#ifdef NX_STATIC_OPUS  // Android: libopus is linked into the app
+        api.create = [](int32_t r, int c, int* e) -> void* { return opus_decoder_create(r, c, e); };
+        api.decode = [](void* d, const unsigned char* p, int32_t n, int16_t* o, int f, int fec) {
+            return opus_decode(static_cast<OpusDecoder*>(d), p, n, o, f, fec);
+        };
+        api.destroy = [](void* d) { opus_decoder_destroy(static_cast<OpusDecoder*>(d)); };
+        api.ok = true;
+#elif !defined(_WIN32)
         for (const char* name : {"libopus.so.0", "libopus.0.dylib", "libopus.so"}) {
             if (void* h = dlopen(name, RTLD_NOW)) {
                 api.create = reinterpret_cast<decltype(api.create)>(dlsym(h, "opus_decoder_create"));

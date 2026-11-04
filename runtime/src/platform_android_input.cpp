@@ -67,11 +67,14 @@ float g_w = 1, g_h = 1;
 bool g_gamepad = false;  // the last input came from a controller: the drawn touch controls hide
 
 uint64_t key_to_button(int32_t k) {
+    // NX_XBOX_LAYOUT=1 (the launcher's "Botoes padrao Xbox"): each face button keeps its own name (A is A, B is B...)
+    // instead of its position on the Switch pad (bottom = B, right = A, left = Y, top = X).
+    static const bool xbox = std::getenv("NX_XBOX_LAYOUT") && std::getenv("NX_XBOX_LAYOUT")[0] == '1';
     switch (k) {
-        case AKEYCODE_BUTTON_A: return kB;  // bottom face button = Nintendo B
-        case AKEYCODE_BUTTON_B: return kA;  // right face button = Nintendo A
-        case AKEYCODE_BUTTON_X: return kY;
-        case AKEYCODE_BUTTON_Y: return kX;
+        case AKEYCODE_BUTTON_A: return xbox ? kA : kB;  // bottom face button = Nintendo B
+        case AKEYCODE_BUTTON_B: return xbox ? kB : kA;  // right face button = Nintendo A
+        case AKEYCODE_BUTTON_X: return xbox ? kX : kY;
+        case AKEYCODE_BUTTON_Y: return xbox ? kY : kX;
         case AKEYCODE_BUTTON_L1: return kL;
         case AKEYCODE_BUTTON_R1: return kR;
         case AKEYCODE_BUTTON_L2: return kZL;
