@@ -19,7 +19,7 @@
 //      entries wrapped.
 //
 // Every 16:9 size the game names is mapped: 1920x1080 -> W x H, other 16:9 sizes (1280x720 handheld) scaled by the
-// same factors (W/1920, H/1080); other shapes are left alone.
+// same factors (W/1920, H/1080), or, with NX_RENDER_HEIGHT, all of them to the one target; other shapes are left alone.
 //
 // NX_DISPLAY_RES (PC: the variable; Android: display_res= in config.txt, the variable wins):
 //   <w>x<h>  that size (e.g. 2340x1080 for a Galaxy S23, 2520x1080 for 21:9);
@@ -27,6 +27,10 @@
 //            16:9 and 32:9; a 16:9 or narrower screen keeps 1920x1080;
 //   off      nothing changes (16:9, the Switch picture).
 // Default: auto on Android, off on PC.
+//
+// NX_RENDER_HEIGHT (Android: render_height= in config.txt, the launcher's resolution): the target's height in lines,
+// 144..2160, the width following the aspect above (off: 16:9). With it set, every 16:9 size the game names (1920x1080
+// docked, 1280x720 handheld) becomes that one target. From the Castlevania port, where 360 gave 30 fps on a Galaxy A32.
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -56,6 +60,7 @@ constexpr uint64_t kWindowTextureLr[] = {0xEE5C28, 0xEE5CB4, 0xEE5E4C};
 
 struct Target {
     bool on = false;
+    bool fixed = false;  // NX_RENDER_HEIGHT: every 16:9 size to w x h (else scaled from 1920x1080)
     uint32_t w = 1920, h = 1080;
 };
 
@@ -74,6 +79,20 @@ std::string requested() {
 #else
     return "off";
 #endif
+}
+
+// NX_RENDER_HEIGHT / render_height (0: unset or not understood).
+uint32_t render_height() {
+    std::string v;
+    if (const char* e = std::getenv("NX_RENDER_HEIGHT")) v = e;
+    else v = plat::setting("render_height");
+    if (v.empty()) return 0;
+    unsigned h = 0;
+    if (std::sscanf(v.c_str(), "%u", &h) != 1 || h < 144 || h > 2160) {
+        log("display size: render_height '%s' not in 144..2160, ignored", v.c_str());
+        return 0;
+    }
+    return h & ~1u;
 }
 
 // The aspect of what the picture is shown on (0 when unknown).
@@ -97,22 +116,31 @@ const Target& target() {
     static const Target t = [] {
         Target r;
         std::string v = requested();
+        const uint32_t rh = render_height();
         unsigned w = 0, h = 0;
+        double aspect = 16.0 / 9;
+        uint32_t height = rh ? rh : 1080;
+        bool asked = rh != 0;
         if (v == "auto") {
             double a = screen_aspect();
+            if (a > 16.0 / 9 + 0.01) aspect = std::min(a, 32.0 / 9), asked = true;
             log("display size: auto, screen aspect %.4f", a);
-            if (a > 16.0 / 9 + 0.01) {
-                r.on = true, r.h = 1080, r.w = even(1080 * std::min(a, 32.0 / 9));
-            }
         } else if (std::sscanf(v.c_str(), "%ux%u", &w, &h) == 2 && w >= 320 && h >= 240 && w <= 8192 && h <= 4320) {
-            r.on = true, r.w = w & ~1u, r.h = h & ~1u;
-            if (double(w) / h < 16.0 / 9 - 0.01)
-                log("display size: %ux%u is narrower than 16:9; the game frames for 16:9 (untested below it)", w, h);
+            aspect = double(w) / h;
+            if (!rh) height = h;
+            asked = true;
+            if (aspect < 16.0 / 9 - 0.01)
+                log("display size: %ux%u is narrower than 16:9; the game frames for 16:9 (Hor+ untested below it)", w, h);
         } else if (v != "off" && v != "0" && !v.empty()) {
             log("display size: NX_DISPLAY_RES=%s not understood (<w>x<h>, auto, off): 16:9", v.c_str());
         }
-        if (r.w == 1920 && r.h == 1080) r.on = false;
-        log("display size: target %ux%u (%s)%s", r.w, r.h, v.c_str(), r.on ? "" : ": off, the game's own sizes");
+        if (asked) {
+            r.on = true, r.fixed = rh != 0, r.h = height & ~1u, r.w = even(height * aspect);
+            if (w && h && !rh) r.w = w & ~1u;  // an exact size as given
+            if (!r.fixed && r.w == 1920 && r.h == 1080) r.on = false;
+        }
+        log("display size: target %ux%u (%s, height %s)%s", r.w, r.h, v.c_str(),
+            rh ? "render_height" : "default", r.on ? "" : ": off, the game's own sizes");
         return r;
     }();
     return t;
@@ -122,7 +150,7 @@ const Target& target() {
 bool map_size(uint32_t& w, uint32_t& h) {
     const Target& t = target();
     if (!t.on || !w || !h || uint64_t(w) * 9 != uint64_t(h) * 16) return false;
-    uint32_t nw = even(double(w) * t.w / 1920), nh = even(double(h) * t.h / 1080);
+    uint32_t nw = t.fixed ? t.w : even(double(w) * t.w / 1920), nh = t.fixed ? t.h : even(double(h) * t.h / 1080);
     if (nw == w && nh == h) return false;
     w = nw, h = nh;
     return true;

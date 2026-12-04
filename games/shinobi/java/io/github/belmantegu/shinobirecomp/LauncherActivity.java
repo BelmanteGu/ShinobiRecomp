@@ -35,7 +35,7 @@ import io.github.belmantegu.ds.core.TabSpec;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -118,12 +118,22 @@ public class LauncherActivity extends Activity {
         hideSystemBars(base);
     }
 
-    /** The one Options tab: the switches that become NX_ lines in config.txt. */
+    /** The Options tabs: the values that become lines in config.txt (ConfigStore). */
     private static List<TabSpec> tabs() {
-        return Collections.singletonList(new TabSpec("game", "gamepad-2",
-                OptionSpec.bool("ultrawide").def("0").icon("monitor"),
+        return Arrays.asList(
+            new TabSpec("game", "gamepad-2",
+                OptionSpec.bool("ultrawide").def("1").icon("monitor"),
                 OptionSpec.bool("docked").def("0").icon("gauge"),
-                OptionSpec.bool("xbox").def("0").icon("gamepad-2")));
+                OptionSpec.bool("xbox").def("0").icon("gamepad-2")),
+            new TabSpec("perf", "gauge",
+                OptionSpec.bool("native").def("1").icon("gauge"),
+                OptionSpec.choice("render_height",
+                    new OptionSpec.Choice("360", "360p"), new OptionSpec.Choice("540", "540p"),
+                    new OptionSpec.Choice("720", "720p"), new OptionSpec.Choice("1080", "1080p"),
+                    new OptionSpec.Choice("", "@rh_game")).icon("monitor"),
+                OptionSpec.choice("frameskip",
+                    new OptionSpec.Choice("0", "@fs_off"), new OptionSpec.Choice("1", "1"),
+                    new OptionSpec.Choice("2", "2")).icon("gauge")));
     }
 
     private static final class Env implements OptionsEnv {

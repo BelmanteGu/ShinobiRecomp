@@ -33,9 +33,19 @@
     <string name="tab_game">Jogo</string>
     <string name="tab_game_sub">Tela e controles</string>
     <string name="opt_ultrawide">Ultra wide</string>
-    <string name="opt_ultrawide_sub">21:9, mais cenário nas laterais (NX_DISPLAY_RES).</string>
+    <string name="opt_ultrawide_sub">Na proporção do aparelho (até 32:9), mais cenário nas laterais. Desligado: 16:9.</string>
     <string name="opt_docked">Docked (1080p)</string>
     <string name="opt_docked_sub">Desligado: portátil (720p, mais leve).</string>
     <string name="opt_xbox">Botões padrão Xbox</string>
     <string name="opt_xbox_sub">Troca A/B e X/Y para o layout do Xbox em vez do Switch.</string>
+    <string name="tab_perf">Desempenho</string>
+    <string name="tab_perf_sub">Velocidade e resolução</string>
+    <string name="opt_native">ARM64 nativo</string>
+    <string name="opt_native_sub">O código do jogo roda direto no processador (rápido). Desligado: recompilado.</string>
+    <string name="opt_render_height">Resolução interna</string>
+    <string name="opt_render_height_sub">360p é o padrão para aparelhos como o Galaxy A32.</string>
+    <string name="rh_game">Do jogo</string>
+    <string name="fs_off">Desligado</string>
+    <string name="opt_frameskip">Frameskip</string>
+    <string name="opt_frameskip_sub">Pula quadros na tela quando o aparelho não aguenta.</string>
 </resources>

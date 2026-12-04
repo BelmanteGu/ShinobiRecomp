@@ -10,23 +10,40 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The Options values over <game folder>/config.txt, whose NX_ lines the native side turns into environment
- * variables: ultrawide (NX_DISPLAY_RES=auto|off), docked (NX_HANDHELD=0 docked 1080p, 1 handheld 720p) and
- * xbox (NX_XBOX_LAYOUT=1|0). Every other line of the file is kept as it is.
+ * The Options values over <game folder>/config.txt. NX_ lines become environment variables on the native side; other
+ * keys (render_height) are read with plat::setting. Every other line of the file is kept as it is.
+ *
+ * Defaults follow the Castlevania port's Galaxy A32 measurements (docs/castlevania/studies/a32-performance-0212.md in
+ * CastlevaniaRecomp): native ARM64 code, the frame at 360 lines as wide as the phone, pipelined submits, the game's
+ * main thread and the replay thread on one big core each. They are written into config.txt the first time the folder
+ * is known, so the native side sees them without the Options ever being opened.
  */
 final class ConfigStore implements ValueStore {
-    private static final String[][] KEYS = {{"ultrawide", "NX_DISPLAY_RES"}, {"docked", "NX_HANDHELD"}, {"xbox", "NX_XBOX_LAYOUT"}};
+    /** option key, config.txt key, default value in config.txt (null: nothing written) */
+    private static final String[][] KEYS = {
+        {"ultrawide", "NX_DISPLAY_RES", "auto"},
+        {"docked", "NX_HANDHELD", "1"},
+        {"xbox", "NX_XBOX_LAYOUT", null},
+        {"native", "NX_NATIVE", "1"},
+        {"render_height", "render_height", "360"},
+        {"frameskip", "NX_FRAMESKIP", "0"},
+        {null, "NX_PIPELINED", "2"},
+        {null, "NX_AFFINITY", "3"},
+    };
 
     private File dir;
 
-    void setFolder(String root) { dir = root == null ? null : new File(root); }
+    void setFolder(String root) {
+        dir = root == null ? null : new File(root);
+        if (dir != null) writeDefaults();
+    }
 
     boolean hasFolder() { return dir != null; }
 
     private File file() { return dir == null ? null : new File(dir, "config.txt"); }
 
-    private static String nx(String key) {
-        for (String[] k : KEYS) if (k[0].equals(key)) return k[1];
+    private static String[] entry(String key) {
+        for (String[] k : KEYS) if (key.equals(k[0])) return k;
         return null;
     }
 
@@ -42,35 +59,18 @@ final class ConfigStore implements ValueStore {
         return out;
     }
 
-    @Override
-    public String get(String key) {
-        String nx = nx(key);
-        if (nx == null) return "0";
-        String v = null;
-        for (String line : lines()) if (line.trim().startsWith(nx + "=")) v = line.trim().substring(nx.length() + 1);
-        if (v == null) return "0";
-        switch (key) {
-            case "ultrawide": return !v.isEmpty() && !v.equals("off") ? "1" : "0";
-            case "docked": return v.equals("0") ? "1" : "0";
-            default: return v.equals("1") ? "1" : "0";
+    /** The raw value of a config.txt key, null when the file has no line for it. The first line wins (native side). */
+    private String raw(String name) {
+        for (String line : lines()) {
+            String t = line.trim();
+            if (t.startsWith(name + "=")) return t.substring(name.length() + 1);
         }
+        return null;
     }
 
-    @Override
-    public void set(String key, String value) {
-        String nx = nx(key);
+    private void write(List<String> keep) {
         File f = file();
-        if (nx == null || f == null) return;
-        boolean on = "1".equals(value);
-        String text;
-        switch (key) {
-            case "ultrawide": text = on ? "auto" : "off"; break;
-            case "docked": text = on ? "0" : "1"; break;
-            default: text = on ? "1" : "0"; break;
-        }
-        List<String> keep = new ArrayList<>();
-        for (String line : lines()) if (!line.trim().startsWith(nx + "=")) keep.add(line);
-        keep.add(nx + "=" + text);
+        if (f == null) return;
         try (FileOutputStream o = new FileOutputStream(f)) {
             StringBuilder b = new StringBuilder();
             for (String l : keep) b.append(l).append('\n');
@@ -78,6 +78,50 @@ final class ConfigStore implements ValueStore {
         } catch (Exception e) {
             // the next change tries again
         }
+    }
+
+    private void writeDefaults() {
+        List<String> all = lines();
+        boolean changed = false;
+        for (String[] k : KEYS)
+            if (k[2] != null && raw(k[1]) == null) {
+                all.add(k[1] + "=" + k[2]);
+                changed = true;
+            }
+        if (changed) write(all);
+    }
+
+    @Override
+    public String get(String key) {
+        String[] e = entry(key);
+        if (e == null) return "0";
+        String v = raw(e[1]);
+        if (v == null) v = e[2] == null ? "" : e[2];
+        switch (key) {
+            case "ultrawide": return !v.isEmpty() && !v.equals("off") && !v.equals("0") ? "1" : "0";
+            case "docked": return v.equals("0") ? "1" : "0";
+            case "render_height": return v;
+            case "frameskip": return v.isEmpty() ? "0" : v;
+            default: return v.equals("1") ? "1" : "0";
+        }
+    }
+
+    @Override
+    public void set(String key, String value) {
+        String[] e = entry(key);
+        if (e == null || file() == null) return;
+        boolean on = "1".equals(value);
+        String text;
+        switch (key) {
+            case "ultrawide": text = on ? "auto" : "off"; break;
+            case "docked": text = on ? "0" : "1"; break;
+            case "render_height": case "frameskip": text = value; break;
+            default: text = on ? "1" : "0"; break;
+        }
+        List<String> keep = new ArrayList<>();
+        for (String line : lines()) if (!line.trim().startsWith(e[1] + "=")) keep.add(line);
+        if (!text.isEmpty()) keep.add(e[1] + "=" + text);  // empty: no line, the game's own
+        write(keep);
     }
 
     @Override
