@@ -1,20 +1,20 @@
-// Ultra-wide: Shinobi: Art of Vengeance at an aspect wider than 16:9 (docs/ULTRAWIDE.md). The design is the one of the
+// Ultra-wide: Shinobi: Art of Vengeance (update v262144) at an aspect wider than 16:9 (docs/ULTRAWIDE.md). The design is the one of the
 // Castlevania port (reference: games/castlevania-full/display_size.cpp, docs/castlevania/studies/widescreen-1510.md):
 // the Unity-Switch player never asks the system for the display size (nn::oe / nn::vi are not called), so every
 // place that says 1920x1080 is answered here, found in this build's main by code shape:
 //
-//   1. the size table main+0xEE57D0(int* w, int* h) (1280x720 / 1920x1080 from immediates, direct bl from the device
-//      constructor main+0xEE21D0 at +0xEE4510): needs main regenerated with NX_HOOKS/--hook-wrap 0xee57d0; the hook
+//   1. the size table main+0xEECE30(int* w, int* h) (1280x720 / 1920x1080 from immediates, direct bl from the device
+//      constructor main+0xEE9830 at +0xEEBB70): needs main regenerated with NX_HOOKS/--hook-wrap 0xeece30; the hook
 //      at the end of this file maps its answer when that was done, otherwise pieces 2-4 carry the size;
 //   2. the window textures and their depth: Unity's window setup calls nvnTextureBuilderSetSize2D(b, 0x780, 0x438)
-//      from immediates (return addresses main+0xEE5C28 colour, +0xEE5CB4 depth, +0xEE5E4C the colour of the rebuild
+//      from immediates (return addresses main+0xEED288 colour, +0xEED314 depth, +0xEED4AC the colour of the rebuild
 //      path); only those three calls are rewritten (by return address), so no other 1920x1080 texture or render
 //      target is touched;
-//   3. the backbuffer RenderSurface: device vtable slot +0x410 (main+0xD9EA74, in the three device vtables
-//      0x4DB3438 / 0x4DB6CB8 / 0x4DB82B0), called from the device constructor at main+0xEE4564 with 0x780 x 0x438
-//      (return address main+0xEE4568); its function-table entry is wrapped and only that call is changed;
-//   4. the size getters of the screen object (vtable +0xB0 / +0xB8 = main+0xE5179C / +0xE517A4, they read object+0xC0
-//      / +0xC4): Screen.SetResolution (main+0xE515E4 region) clamps what it stores to 1920x1080 (cmp w21, #0x780)
+//   3. the backbuffer RenderSurface: device vtable slot +0x410 (main+0xDA60D4, in the three device vtables
+//      0x4EC0A68 / 0x4EC42E8 / 0x4EC58E0), called from the device constructor at main+0xEEBBC4 with 0x780 x 0x438
+//      (return address main+0xEEBBC8); its function-table entry is wrapped and only that call is changed;
+//   4. the size getters of the screen object (vtable +0xB0 / +0xB8 = main+0xE58DFC / +0xE58E04, they read object+0xC0
+//      / +0xC4): Screen.SetResolution (main+0xE58C44 region) clamps what it stores to 1920x1080 (cmp w21, #0x780)
 //      and the resize check takes the getters' answers as the backbuffer size and the window crop. Function-table
 //      entries wrapped.
 //
@@ -53,10 +53,10 @@ uint64_t guest_call(CPU& c, uint64_t fn, std::initializer_list<uint64_t> args); 
 
 namespace {
 
-constexpr uint64_t kSizeTable = 0xEE57D0;
-constexpr uint64_t kSurfaceCreate = 0xD9EA74, kSurfaceLr = 0xEE4568;
-constexpr uint64_t kGetWidth = 0xE5179C, kGetHeight = 0xE517A4, kFieldW = 0xc0, kFieldH = 0xc4;
-constexpr uint64_t kWindowTextureLr[] = {0xEE5C28, 0xEE5CB4, 0xEE5E4C};
+constexpr uint64_t kSizeTable = 0xEECE30;
+constexpr uint64_t kSurfaceCreate = 0xDA60D4, kSurfaceLr = 0xEEBBC8;
+constexpr uint64_t kGetWidth = 0xE58DFC, kGetHeight = 0xE58E04, kFieldW = 0xc0, kFieldH = 0xc4;
+constexpr uint64_t kWindowTextureLr[] = {0xEED288, 0xEED314, 0xEED4AC};
 
 struct Target {
     bool on = false;
@@ -251,14 +251,14 @@ void shinobi_display_size_install() {
     log("display size: NX_DISPLAY_RES %s: size table (main+0x%llX) %s, window texture size hooked; RenderSurface "
         "main+0x%llx %s; size getters main+0x%llx / main+0x%llx %s",
         v.c_str(), (unsigned long long)kSizeTable,
-        shinobi_size_table_wrapped() ? "hooked" : "NOT hooked (main not regenerated with --hook-wrap 0xee57d0)",
+        shinobi_size_table_wrapped() ? "hooked" : "NOT hooked (main not regenerated with --hook-wrap 0xeece30)",
         (unsigned long long)kSurfaceCreate, s ? "wrapped" : "NOT wrapped", (unsigned long long)kGetWidth,
         (unsigned long long)kGetHeight, gw ? "wrapped" : "NOT wrapped");
 }
 
 }  // namespace nx
 
-// 1. The size table is called with direct bl only: it needs main regenerated with --hook-wrap 0xee57d0 (tools/
+// 1. The size table is called with direct bl only: it needs main regenerated with --hook-wrap 0xeece30 (tools/
 // shinobi_setup.sh gen does). Elsewhere than ELF (macOS) the generated main_00EE57D0_orig must exist (a strong
 // reference: regenerate first). On ELF the reference is weak, so a main generated without the wrap still links and
 // pieces 2-4 carry the size: the getters map what the startup resolution list (from the table) stored, and the
