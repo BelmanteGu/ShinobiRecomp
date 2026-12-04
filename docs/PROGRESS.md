@@ -2,6 +2,17 @@
 
 Newest first. Every entry links its print in `docs/media/`.
 
+## 2026-12-04 - Galaxy A32: gameplay in native ARM64 mode
+
+- Framework synced with CastlevaniaRecomp 865e51e (native ARM64 mode, A32 and Mali work); dump = base + update v262144,
+  every game hook re-found in this build (display size: 1.01 + 0x7660; GC: + 0x11ff0).
+- Shaders: 1,864 SPIR-V, all valid: 1,854 from the Unity data (tools/maxwell/unity_shaders.py), 10 engine shaders from a
+  play-through's misses; one vertex shader read gl_LocalInvocationID in dead code (patched out by hand, spirv-val clean).
+- A32 (Mali-G52, native, 774x360 as wide as the phone): title 60 fps, Oboro Village gameplay ~49 fps without the touch
+  overlay, ~31 fps with it. The present pass's overlay shader was the title's 14 fps (now culled per pixel; still
+  ~15 ms of GPU: next).
+- Open: the overlay's cost; dialogue scenes framed 16:9 (black bars) in ultra wide.
+
 ## 2026-10-27 - M6 Color, video, dialogue backgrounds and music (Linux x86-64)
 
 Run on Linux with the same game files, driven by scripted input (`NX_INPUT_SCRIPT`), frames dumped with `NX_DUMP_FRAMES`.
