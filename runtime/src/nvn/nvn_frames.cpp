@@ -397,12 +397,12 @@ VkCommandBuffer frame_begin(bool replay) {
 // ---- pipelined: the split after the last dispatch ----------------------------------------------------------------
 
 size_t frame_plan_split(const std::vector<std::shared_ptr<CmdList>>& lists) {
-    // Castlevania: off by default. Split, the HUD's tarot card drew white on the Galaxy A32 (Mali-G52): a texture the
+    // Unity games: off by default. Split, on Castlevania the HUD's tarot card drew white on the Galaxy A32 (Mali-G52): a texture the
     // first part renders is read by the second without the order the single submit gives (2026-12-02, a32-performance).
     // NX_PIPELINED_NO_SPLIT=0 / 1 overrides.
     static const bool off = [] {
         if (const char* e = std::getenv("NX_PIPELINED_NO_SPLIT")) return e[0] != '0';
-        return game::is_castlevania();
+        return game::is_unity();
     }();
     g_plan_dispatches = g_seen_dispatches = 0;
     g_chunking = g_chunk_draws && g_current, g_chunk_from = UINT64_MAX;  // not with the profile (not called then)
