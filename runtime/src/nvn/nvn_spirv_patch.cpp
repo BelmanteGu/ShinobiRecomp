@@ -11,7 +11,10 @@
 #include <map>
 #include <mutex>
 
+#include <cstdlib>
+
 #include "nvn_pipeline.h"
+#include "nvn_vk.h"
 
 namespace nx::nvn {
 
@@ -430,6 +433,28 @@ std::vector<uint32_t> patched_spirv(const ShaderInfo* s, const uint8_t* kinds, u
             ok ? " read (0, 0, 0, 1)" : ", left as they are");
     }
     if (clamp_uniform_indices(code, next, nullptr)) code.swap(next);
+    // No subgroup shuffle but quad operations (Mali-G52): SHFL as quad broadcasts (nvn_spirv_quad.cpp)
+    static const bool quad = [] {
+        if (const char* e = std::getenv("NX_SHUFFLE_QUAD")) return e[0] == '1';
+        const DeviceLimits& l = device_limits();
+        return l.subgroup_known && !(l.subgroup_ops & VK_SUBGROUP_FEATURE_SHUFFLE_BIT) &&
+               (l.subgroup_ops & VK_SUBGROUP_FEATURE_QUAD_BIT);
+    }();
+    if (quad && shuffle_to_quad(code, next)) {
+        code.swap(next);
+        static int logged = 0;
+        if (logged++ < 5) log("nvn/vk: shader %s: subgroup shuffles as quad broadcasts", s->hash.c_str());
+    }
+    if (strip_interlock_wanted() && strip_interlock(code, next)) {
+        code.swap(next);
+        static int logged = 0;
+        if (logged++ < 3) log("nvn/vk: shader %s: unused fragment shader interlock declaration removed", s->hash.c_str());
+    }
+    if (strip_subgroup_wanted() && strip_subgroup(code, next)) {
+        code.swap(next);
+        static int logged = 0;
+        if (logged++ < 3) log("nvn/vk: shader %s: unused subgroup capabilities removed", s->hash.c_str());
+    }
     return code;
 }
 

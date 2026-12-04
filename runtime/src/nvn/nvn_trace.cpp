@@ -151,25 +151,35 @@ uint64_t scratch(CPU&, size_t size) {
 }
 
 uint64_t real_proc(CPU& c, const char* name) {
-    // Callers pass literals, several per draw (BindVertexAttribState asks the driver per attribute): the lookup below
-    // built a std::string, took a mutex and walked a map every time, ~3% of a phone frame across threads (S23 profile,
-    // docs/castlevania/studies/performance-1510.md). A per-thread table keyed by the pointer answers first; the stored
-    // name is compared so a reused pointer (a std::string's buffer) never answers for another name.
+    // Callers pass literals, several per draw: the lookup below built a std::string, took a mutex and walked a map every
+    // time (~3% of a phone frame across threads, S23 profile, docs/castlevania/studies/performance-1510.md). A per-thread
+    // table keyed by the pointer answers first; the stored name is compared so a reused pointer (a std::string's buffer)
+    // never answers for another name. The table was 64 slots indexed by ptr >> 3: literals a few dozen bytes apart
+    // evicted each other on every vertex attribute, so the slow path (a global mutex, whose unlock became a futex wake,
+    // plus a std::string copy and heap traffic) ran on most calls (S23 simpleperf report, il2cpp-names-1810.md).
+    // 512 slots, a multiplicative hash, a fixed char buffer instead of std::string.
     struct Hit {
         const char* ptr = nullptr;
-        std::string name;
+        char name[64] = {};
         uint64_t real = 0;
     };
-    thread_local Hit hits[64];
-    Hit& h = hits[(reinterpret_cast<uintptr_t>(name) >> 3) & 63];
-    if (h.ptr == name && h.name == name) return h.real;
+    thread_local Hit hits[512];
+    Hit& h = hits[(uint64_t(reinterpret_cast<uintptr_t>(name)) * 0x9E3779B97F4A7C15ull) >> 55];
+    if (h.ptr == name && std::strcmp(h.name, name) == 0) return h.real;
+    auto remember = [&](uint64_t real) {
+        if (std::strlen(name) < sizeof h.name) {
+            h.ptr = name;
+            std::strcpy(h.name, name);
+            h.real = real;
+        }
+    };
     static std::mutex lock;
     static std::map<std::string, uint64_t> cache;
     {
         std::lock_guard lk(lock);
         auto it = cache.find(name);
         if (it != cache.end()) {
-            h.ptr = name, h.name = name, h.real = it->second;
+            remember(it->second);
             return it->second;
         }
     }
@@ -183,7 +193,7 @@ uint64_t real_proc(CPU& c, const char* name) {
         real = guest_call(c, loader, {scratch});
         cache[name] = real;
     }
-    h.ptr = name, h.name = name, h.real = real;
+    remember(real);
     {
         std::lock_guard lk(g_lock);
         write_line(("# real " + std::string(name) + " = " + describe(real)).c_str());

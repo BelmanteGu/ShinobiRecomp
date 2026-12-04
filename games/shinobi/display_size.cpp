@@ -194,7 +194,7 @@ bool wrap(const LoadedModule* m, uint64_t off, Fn with, Fn& orig, const char* wh
         log("display size: %s main+0x%llx not in the function table; not wrapped", what, (unsigned long long)off);
         return false;
     }
-    orig = slot;
+    orig = hook_original(m, off);
     slot = with;
     return true;
 }

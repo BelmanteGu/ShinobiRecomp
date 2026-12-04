@@ -10,6 +10,9 @@
 #endif
 
 #include <algorithm>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +24,7 @@
 
 #include "nvn_vk.h"
 #include "platform.h"
+#include "phase.h"
 
 #include <nx/game.h>
 
@@ -95,6 +99,15 @@ bool has_extension(const std::vector<VkExtensionProperties>& list, const char* n
 
 void* g_gipa = nullptr;  // vkGetInstanceProcAddr, for surfaces made later (make_surface)
 bool make_surface();
+bool g_dynamic_rendering = false;  // 1.3 core on both sides, and the feature on
+bool g_pixel_interlock = false;    // VK_EXT_fragment_shader_interlock enabled with fragmentShaderPixelInterlock
+
+}  // namespace
+
+bool dynamic_rendering_available() { return g_dynamic_rendering; }
+bool pixel_interlock_available() { return g_pixel_interlock; }
+
+namespace {
 
 bool init() {
     if (g_ready || g_failed) return g_ready;
@@ -119,9 +132,20 @@ bool init() {
         exts.push_back("VK_KHR_portability_enumeration");
         ici.flags |= 0x00000001;  // VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR
     }
+    // Vulkan 1.1 is the floor. The version asked for is the loader's, up to 1.3 (dynamic rendering, used when it exists);
+    // NX_VULKAN_API=1.1|1.2|1.3 caps it, to run a newer device as a lower one (render pass objects then, nvn_renderpass.cpp).
+    uint32_t loader_api = VK_API_VERSION_1_0;
+    if (auto ev = reinterpret_cast<VkResult(VKAPI_PTR*)(uint32_t*)>(gipa(nullptr, "vkEnumerateInstanceVersion"))) ev(&loader_api);
+    uint32_t minor = VK_API_VERSION_MAJOR(loader_api) > 1 ? 3 : std::min(VK_API_VERSION_MINOR(loader_api), 3u);
+    if (const char* e = std::getenv("NX_VULKAN_API"); e && e[0] == '1' && e[1] == '.' && e[2] >= '1' && e[2] <= '3')
+        minor = std::min(minor, uint32_t(e[2] - '0'));
+    if (minor < 1) {
+        log("nvn/vk: the Vulkan loader offers 1.0; 1.1 is the minimum");
+        return false;
+    }
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = nx::game::kInfo.title;
-    app.apiVersion = VK_API_VERSION_1_3;
+    app.apiVersion = minor == 3 ? VK_API_VERSION_1_3 : minor == 2 ? VK_API_VERSION_1_2 : VK_API_VERSION_1_1;
     ici.pApplicationInfo = &app;
     ici.enabledExtensionCount = uint32_t(exts.size());
     ici.ppEnabledExtensionNames = exts.data();
@@ -144,6 +168,17 @@ bool init() {
     VkPhysicalDeviceProperties props{};
     p_vkGetPhysicalDeviceProperties(g_physical, &props);
     p_vkGetPhysicalDeviceMemoryProperties(g_physical, &g_memory);
+    {  // for the game's per-GPU choices (games/castlevania-full/urp_tier.cpp)
+        char vendor[16];
+        std::snprintf(vendor, sizeof vendor, "%04x", props.vendorID);
+#if defined(_WIN32)
+        _putenv_s("NX_GPU_VENDOR", vendor);
+        _putenv_s("NX_GPU_NAME", props.deviceName);
+#else
+        setenv("NX_GPU_VENDOR", vendor, 1);
+        setenv("NX_GPU_NAME", props.deviceName, 1);
+#endif
+    }
 
     g_gipa = reinterpret_cast<void*>(gipa);
     if (!make_surface()) return false;
@@ -176,16 +211,30 @@ bool init() {
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceIndexTypeUint8FeaturesEXT fu8{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT};
     VkPhysicalDeviceDepthClipControlFeaturesEXT fclip{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT};
+    // 2,909 of the 5,402 shaders declare FragmentShaderPixelInterlockEXT: using the capability without the extension and its
+    // feature enabled is undefined (Adreno forgives it; the Xclipse compiler may not).
+    VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT fint{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
     struct {  // VkPhysicalDevicePortabilitySubsetFeaturesKHR, without its header (beta extensions)
         VkStructureType sType = VkStructureType(1000163000);
         void* pNext = nullptr;
         VkBool32 fields[15] = {};
     } fport;
-    features.pNext = &f13;
-    void** tail = &f13.pNext;
+    // The 1.3 features exist on a 1.3 device under a 1.3 instance; below that the struct is not part of the chain.
+    const uint32_t usable_api = std::min(app.apiVersion, props.apiVersion);
+    const bool chain13 = usable_api >= VK_API_VERSION_1_3;
+    // DrawParameters (gl_BaseInstance and friends): 2,492 of the 5,402 shaders declare the capability. 1.1 core.
+    VkPhysicalDeviceShaderDrawParametersFeatures fdp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES};
+    void** tail = &features.pNext;
+    if (chain13) *tail = &f13, tail = &f13.pNext;
+    *tail = &fdp, tail = &fdp.pNext;
     if (has_extension(dext, "VK_EXT_index_type_uint8")) {
         dexts.push_back("VK_EXT_index_type_uint8");
         *tail = &fu8, tail = &fu8.pNext;
+    }
+    const bool has_interlock = has_extension(dext, "VK_EXT_fragment_shader_interlock");
+    if (has_interlock) {
+        dexts.push_back("VK_EXT_fragment_shader_interlock");
+        *tail = &fint, tail = &fint.pNext;
     }
     if (has_extension(dext, "VK_EXT_depth_clip_control")) {
         dexts.push_back("VK_EXT_depth_clip_control");
@@ -197,6 +246,13 @@ bool init() {
     }
     p_vkGetPhysicalDeviceFeatures2(g_physical, &features);
     g_depth_clip_control = fclip.depthClipControl;
+    g_dynamic_rendering = chain13 && f13.dynamicRendering;
+    g_pixel_interlock = has_interlock && fint.fragmentShaderPixelInterlock;
+    log("nvn/vk: fragment shader interlock: extension %u, pixel %u, sample %u (the shaders that declare it: 54%%)",
+        has_interlock ? 1u : 0u, fint.fragmentShaderPixelInterlock, fint.fragmentShaderSampleInterlock);
+    log("nvn/vk: API %u.%u asked, device %u.%u: %s, shaderDrawParameters %u", VK_API_VERSION_MAJOR(app.apiVersion),
+        VK_API_VERSION_MINOR(app.apiVersion), VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
+        g_dynamic_rendering ? "dynamic rendering" : "render pass objects (no dynamic rendering)", fdp.shaderDrawParameters);
     g_features = features.features;
     // NX_ASTC_DECODE=1|linear|srgb: the CPU decoder even where the GPU has ASTC (to compare the two on one GPU).
     set_astc_native(g_features.textureCompressionASTC_LDR);
@@ -206,6 +262,7 @@ bool init() {
         has_extension(dext, "VK_EXT_depth_clip_control") ? 1u : 0u);
     log("nvn/vk: portability: format reinterpretation %u, format swizzle %u", fport.fields[2], fport.fields[3]);
     log_device_caps(g_physical, dext);  // nvn_caps.cpp
+    read_device_limits(g_physical);     // nvn_caps.cpp: the limits and subgroup support the shaders assume
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qci.queueFamilyIndex = g_family;
@@ -494,7 +551,12 @@ void end_and_wait(VkSemaphore wait, VkSemaphore signal) {
         si.pSignalSemaphores = &signal;
     }
     p_vkResetFences(g_device, 1, &g_fence);
-    bool queued = check(p_vkQueueSubmit(g_queue, 1, &si, g_fence), "vkQueueSubmit");
+    VkResult qr;
+    {
+        std::lock_guard q(vk_queue_lock());
+        qr = p_vkQueueSubmit(g_queue, 1, &si, g_fence);
+    }
+    bool queued = check(qr, "vkQueueSubmit");
     uint64_t t1 = plat::monotonic_ns();
     // 2 s at most: a frame's work takes milliseconds; longer is a shader that does not end.
     if (queued) {
@@ -538,15 +600,39 @@ std::shared_ptr<const DeferredValues> g_deferred;  // the submit being replayed 
 }
 const DeferredValues* current_deferred() { return g_deferred.get(); }
 
+// ---- frameskip (NX_FRAMESKIP=<n>, frameskip=<n> in config.txt) ------------------------------------------------------
+// Of every n + 1 frames the game makes, only the first is replayed on the GPU and presented: the game runs its logic
+// at its own rate while the GPU draws a frame in n + 1. For a GPU-bound phone (the Galaxy A32 at 540 lines: ~70 ms of
+// GPU per frame). The submits of a skipped frame are dropped whole (Castlevania has no compute: nothing it reads back).
+namespace {
+uint64_t g_frame_index = 0;  // presents asked for by the game
+uint32_t frameskip() {
+    static const uint32_t n = [] {
+        std::string v;
+        if (const char* e = std::getenv("NX_FRAMESKIP")) v = e;
+        else v = plat::setting("frameskip");
+        int k = v.empty() ? 0 : std::atoi(v.c_str());
+        return uint32_t(std::clamp(k, 0, 3));
+    }();
+    return n;
+}
+bool frame_skipped() { return frameskip() && g_frame_index % (frameskip() + 1) != 0; }
+}  // namespace
+
 void gpu_submit(const std::vector<std::shared_ptr<CmdList>>& lists, std::shared_ptr<const DeferredValues> deferred) {
     g_deferred = std::move(deferred);
     std::lock_guard lk(g_gpu);
+    ReplayPhase phase_scope("submit: replay + encode");
     uint64_t t_in = plat::monotonic_ns();
     const FrameTimes f_in = frame_times();
     uint64_t lists_epoch = 0;
     for (auto& l : lists) lists_epoch = std::max(lists_epoch, l->epoch);
     ReplayScope replay(lists_epoch);  // the texture mark (#55, #57), then drain_objects (under the GPU lock, #50)
     if (!init()) return;
+    if (frame_skipped()) {
+        g_timing.submits++;
+        return;
+    }
     bool async = async_gpu();
     if (!async) {  // the previous submit was waited for: all of it is free
         free_retired_images(UINT64_MAX);
@@ -602,7 +688,7 @@ void present_headless(uint64_t texture) {
     static uint64_t presents = 0;
     presents++;
     if (presents % (presents < 300 ? 60 : 300) == 0) draw_log_stats();
-    if (presents % 60 == 0) log_timing(60), gpu_profile_log(60);
+    if (presents % 60 == 0) log_timing(60), gpu_profile_log(60), state_time_log(60);
     if (presents % 300 == 0) zero_draws_log();
     if (!frame_dump_due(presents)) return;
     if (src && src->layout != VK_IMAGE_LAYOUT_UNDEFINED && begin()) {
@@ -620,12 +706,129 @@ void present_headless(uint64_t texture) {
     debug_dump_textures(presents);
 }
 
+// ---- the present thread (NX_PRESENT_THREAD) ------------------------------------------------------------------------
+// The Galaxy A32's Mali driver blocks in vkQueuePresentKHR until the GPU has finished the frame (46 ms of the 75 ms
+// frame at 540 lines, 2026-12-02): the replay of the next frame waited behind it, GPU and replay one after the other.
+// Pipelined, the present is handed to this thread: it waits for the present pass's fence, then presents, while the
+// replay thread goes on with the next frame. The next gpu_present waits for it before its acquire (the swapchain is
+// used by one thread at a time, and a frame is presented before the next is acquired). Default on Android.
+namespace {
+struct PresentJob {
+    VkSwapchainKHR swapchain;
+    uint32_t index;
+    VkSemaphore rendered;
+    VkFence fence;
+};
+std::mutex g_pq_lock;
+std::condition_variable g_pq_cv;
+bool g_pq_pending = false, g_pq_busy = false;
+PresentJob g_pq_job{};
+VkResult g_pq_result = VK_SUCCESS;
+uint64_t g_pt_presenter_wait = 0, g_pt_presenter_present = 0;  // the present thread's fence wait / vkQueuePresentKHR
+
+bool present_thread_on() {
+    static const bool on = [] {
+        if (!async_gpu()) return false;
+        if (const char* e = std::getenv("NX_PRESENT_THREAD")) return e[0] == '1';
+#if defined(__ANDROID__)
+        return true;
+#else
+        return false;
+#endif
+    }();
+    return on;
+}
+
+void presenter_main() {
+    plat::set_thread_name("nvn present");
+    for (;;) {
+        PresentJob j;
+        {
+            std::unique_lock lk(g_pq_lock);
+            g_pq_cv.wait(lk, [] { return g_pq_pending; });
+            j = g_pq_job;
+            g_pq_pending = false;
+        }
+        uint64_t t0 = plat::monotonic_ns();
+        if (j.fence) p_vkWaitForFences(g_device, 1, &j.fence, VK_TRUE, 2'000'000'000ull);
+        uint64_t t1 = plat::monotonic_ns();
+        VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+        pi.waitSemaphoreCount = 1;
+        pi.pWaitSemaphores = &j.rendered;
+        pi.swapchainCount = 1;
+        pi.pSwapchains = &j.swapchain;
+        pi.pImageIndices = &j.index;
+        VkResult r;
+        {
+            std::lock_guard q(vk_queue_lock());
+            r = p_vkQueuePresentKHR(g_queue, &pi);
+        }
+        uint64_t t2 = plat::monotonic_ns();
+        {
+            std::lock_guard lk(g_pq_lock);
+            if (r != VK_SUCCESS) g_pq_result = r;
+            g_pt_presenter_wait += t1 - t0, g_pt_presenter_present += t2 - t1;
+            g_pq_busy = false;
+        }
+        g_pq_cv.notify_all();
+    }
+}
+
+void present_post(const PresentJob& j) {
+    static std::once_flag started;
+    std::call_once(started, [] { std::thread(presenter_main).detach(); });
+    {
+        std::lock_guard lk(g_pq_lock);
+        g_pq_job = j;
+        g_pq_pending = g_pq_busy = true;
+    }
+    g_pq_cv.notify_all();
+}
+
+// Waits until the last handed present is done; its result (VK_SUCCESS if it, and every one since the last call, was).
+VkResult present_drain() {
+    std::unique_lock lk(g_pq_lock);
+    g_pq_cv.wait(lk, [] { return !g_pq_busy; });
+    VkResult r = g_pq_result;
+    g_pq_result = VK_SUCCESS;
+    return r;
+}
+}  // namespace
+
+// SUBOPTIMAL re-makes the swapchain only when the surface size changed: Android returns it for every present when
+// the swapchain's transform is not the display's (a Galaxy S23 did for Hades), a rebuild per frame.
+bool present_result_remake(VkResult r) {
+    if (r == VK_ERROR_OUT_OF_DATE_KHR) return true;
+    if (r != VK_SUBOPTIMAL_KHR) return false;
+    VkSurfaceCapabilitiesKHR caps{};  // compared with what the swapchain was made from (its extent may be turned)
+    p_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_physical, g_surface, &caps);
+    return caps.currentExtent.width != g_sc_current.width || caps.currentExtent.height != g_sc_current.height ||
+           (present_pass_wanted() && !present_pass_failed() && caps.currentTransform != g_sc_transform);
+}
+
+// Where gpu_present's time goes (logged with the per-frame timing): before the acquire (object drain, pipeline warm-up,
+// image frees), the acquire, recording + queueing the present pass, vkQueuePresentKHR.
+uint64_t g_pt_pre = 0, g_pt_acquire = 0, g_pt_submit = 0, g_pt_queue = 0, g_pt_drain = 0;
+
 void gpu_present(uint64_t texture, const int32_t* crop) {
     plat::perf_hint_thread();  // the thread that presents takes part in the frame (perf_hint.cpp)
     std::lock_guard lk(g_gpu);
+    ReplayPhase phase_scope("present");
     PresentTimer timer;
+    if (frame_skipped()) {
+        g_frame_index++;
+        return;
+    }
+    g_frame_index++;
+    VkResult prev_present = VK_SUCCESS;
+    if (present_thread_on()) {
+        uint64_t d0 = plat::monotonic_ns();
+        prev_present = present_drain();
+        g_pt_drain += plat::monotonic_ns() - d0;
+    }
     drain_objects();  // under the GPU lock, as in gpu_submit
     if (!init()) return;
+    pipeline_warm_step();  // manifest pipelines whose shaders are loaded (nvn_pipeline_warm.cpp)
     if (!async_gpu() || pipelined()) free_retired_images(async_gpu() ? frame_completed() : UINT64_MAX);
     if (plat::headless()) return present_headless(texture);
     if (plat::window_minimized()) return;
@@ -639,9 +842,14 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
         if (!make_surface()) return;
     }
     if (!g_swapchain && !make_swapchain()) return;
+    if (prev_present != VK_SUCCESS && present_result_remake(prev_present) && !make_swapchain()) return;
     uint32_t index = 0;
+    uint64_t pt0 = plat::monotonic_ns();
+    g_pt_pre += pt0 - timer.t0;
     VkSemaphore acquired = async_gpu() ? frame_acquire_semaphore() : g_acquired;
     VkResult r = p_vkAcquireNextImageKHR(g_device, g_swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index);
+    uint64_t pt1 = plat::monotonic_ns();
+    g_pt_acquire += pt1 - pt0;
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         make_swapchain();
         return;
@@ -683,14 +891,28 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     static uint64_t presents = 0;
     presents++;
     if (presents % (presents < 300 ? 60 : 300) == 0) draw_log_stats();
-    if (presents % 60 == 0) log_timing(60), gpu_profile_log(60);
+    if (presents % 60 == 0) {
+        log_timing(60), gpu_profile_log(60), state_time_log(60);
+        log("nvn/vk: present over 60: before acquire %.2f ms, acquire %.2f ms, present pass + queue %.2f ms, "
+            "vkQueuePresentKHR %.2f ms", g_pt_pre / 60e6, g_pt_acquire / 60e6, g_pt_submit / 60e6, g_pt_queue / 60e6);
+        if (present_thread_on()) {
+            std::lock_guard lk(g_pq_lock);
+            log("nvn/vk: present thread over 60: fence wait %.2f ms, vkQueuePresentKHR %.2f ms; drain (replay thread) %.2f ms",
+                g_pt_presenter_wait / 60e6, g_pt_presenter_present / 60e6, g_pt_drain / 60e6);
+            g_pt_presenter_wait = g_pt_presenter_present = g_pt_drain = 0;
+        }
+        g_pt_pre = g_pt_acquire = g_pt_submit = g_pt_queue = 0;
+    }
     if (presents % 300 == 0) zero_draws_log();
     frame_sig_flush(presents);
     const bool due = frame_dump_due(presents);
     bool dump = src && due;
     if (dump) transition(g_cb, *src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);  // the present pass left it sampled
     dump = dump && frame_dump_record(g_cb, *src);
-    VkSemaphore rendered = async_gpu() ? frame_rendered_semaphore(index) : g_rendered;
+    // One per swapchain image in both modes: a single semaphore reused while an earlier present may still wait on it is
+    // invalid (VUID-vkQueueSubmit-pSignalSemaphores-00067, found with the Khronos validation layer).
+    VkSemaphore rendered = frame_rendered_semaphore(index);
+    uint64_t pt2 = plat::monotonic_ns();
     if (async_gpu())  // the blit's fence is not waited for (vkQueuePresentKHR waits on `rendered`); a dumped frame is
         frame_submit(acquired, rendered, {}, dump);
     else
@@ -703,22 +925,24 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     pi.swapchainCount = 1;
     pi.pSwapchains = &g_swapchain;
     pi.pImageIndices = &index;
-    r = p_vkQueuePresentKHR(g_queue, &pi);
+    uint64_t pt3 = plat::monotonic_ns();
+    g_pt_submit += pt3 - pt2;
+    if (present_thread_on()) {
+        present_post({g_swapchain, index, rendered, frame_last_fence()});
+        plat::frame_presented();
+        return;  // the result is looked at by the next gpu_present (present_drain)
+    }
+    {
+        std::lock_guard q(vk_queue_lock());
+        r = p_vkQueuePresentKHR(g_queue, &pi);
+    }
+    g_pt_queue += plat::monotonic_ns() - pt3;
     if (r != VK_SUCCESS) {
         static int bad = 0;
         if (bad++ < 10) log("nvn/vk: vkQueuePresentKHR returned %d (present #%llu, image %u)", int(r), (unsigned long long)presents, index);
     }
     plat::frame_presented();  // cores, CPU time, present intervals (frame_stats.cpp)
-    // SUBOPTIMAL re-makes the swapchain only when the surface size changed: Android returns it for every present when
-    // the swapchain's transform is not the display's (a Galaxy S23 did for Hades), a rebuild per frame.
-    bool remake = r == VK_ERROR_OUT_OF_DATE_KHR;
-    if (r == VK_SUBOPTIMAL_KHR) {  // compared with what the swapchain was made from (its extent may be turned)
-        VkSurfaceCapabilitiesKHR caps{};
-        p_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_physical, g_surface, &caps);
-        remake = caps.currentExtent.width != g_sc_current.width || caps.currentExtent.height != g_sc_current.height ||
-                 (present_pass_wanted() && !present_pass_failed() && caps.currentTransform != g_sc_transform);
-    }
-    if (remake) make_swapchain();
+    if (r != VK_SUCCESS && present_result_remake(r)) make_swapchain();
 }
 
 }  // namespace nx::nvn

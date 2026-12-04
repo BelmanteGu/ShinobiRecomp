@@ -79,7 +79,8 @@ void creation_log(uint64_t frames) {
             (unsigned long long)g_astc, double(g_astc_ns) / 1e6);
     g_pipelines = g_pipeline_ns = g_astc = g_astc_ns = 0;
     static uint64_t windows = 0;
-    if (++windows % 10 == 0) pipeline_cache_save();
+    pipeline_warm_log();
+    if (++windows % 10 == 0) pipeline_cache_save(), pipeline_manifest_flush();
 }
 
 }  // namespace nx::nvn

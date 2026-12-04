@@ -166,7 +166,115 @@ void set_thread_name(const char* name) {
 
 int64_t current_thread_id() { return int64_t(syscall(SYS_gettid)); }
 
-bool profile(const int64_t*, const uint64_t* const*, size_t, int, const std::string&) { return false; }  // use perf
+// ---- sampling profiler ------------------------------------------------------------------------------------------
+// Same format as platform_android.cpp (profile.txt: `tid guest_lr frame...`, frames `self:<offset>` / `lib:<offset>`), for
+// hosts where perf is not allowed (perf_event_paranoid >= 3 without root). One CPU-time timer per guest thread delivers
+// SIGPROF to that thread; the handler records the interrupted host pc and a frame-pointer chain. The offsets are relative to
+// the image base, so llvm-symbolizer / tools/android_profile_report.py resolve them against the (PIE) executable.
+
+namespace {
+constexpr uint32_t kMaxSamples = 1u << 18;
+constexpr int kFrames = 12;
+struct Sample {
+    int32_t tid;
+    uint64_t guest_lr;
+    uint64_t pc[kFrames];
+};
+std::atomic<uint32_t> g_nsamples{0};
+Sample* g_samples = nullptr;
+const int64_t* g_prof_tids = nullptr;
+const uint64_t* const* g_prof_lr = nullptr;
+size_t g_prof_count = 0;
+
+void on_sample(int, siginfo_t*, void* uc) {
+    uint32_t i = g_nsamples.fetch_add(1, std::memory_order_relaxed);
+    if (i >= kMaxSamples) return;
+    Sample& s = g_samples[i];
+    const mcontext_t& m = static_cast<ucontext_t*>(uc)->uc_mcontext;
+    s.tid = int32_t(syscall(SYS_gettid));
+    s.guest_lr = 0;
+    for (size_t k = 0; k < g_prof_count; k++)
+        if (g_prof_tids[k] == s.tid) s.guest_lr = *g_prof_lr[k];
+    std::memset(s.pc, 0, sizeof s.pc);
+#if defined(__x86_64__)
+    uint64_t pc0 = uint64_t(m.gregs[REG_RIP]), fp = uint64_t(m.gregs[REG_RBP]), sp = uint64_t(m.gregs[REG_RSP]);
+    int first = 1;  // x86 has no link register: the next frames come from the rbp chain
+#elif defined(__aarch64__)
+    uint64_t pc0 = m.pc, fp = m.regs[29], sp = m.sp;
+    s.pc[1] = m.regs[30];
+    int first = 2;
+#else
+    uint64_t pc0 = 0, fp = 0, sp = 0;
+    int first = 1;
+#endif
+    s.pc[0] = pc0;
+    // Frame records (fp -> [prev fp, return address]) on this thread's stack only: between sp and sp + 256 MiB.
+    uint64_t lo = sp, hi = sp + (256ull << 20);
+    for (int k = first; k < kFrames && fp >= lo && fp < hi && (fp & 7) == 0; k++) {
+        const uint64_t* rec = reinterpret_cast<const uint64_t*>(fp);
+        s.pc[k] = rec[1];
+        if (rec[0] <= fp) break;
+        fp = rec[0];
+    }
+}
+}  // namespace
+
+bool profile(const int64_t* tids, const uint64_t* const* guest_lr, size_t count, int seconds, const std::string& path) {
+    if (!g_samples) g_samples = new Sample[kMaxSamples];
+    g_prof_tids = tids;
+    g_prof_lr = guest_lr;
+    g_prof_count = count;
+    g_nsamples = 0;
+    struct sigaction sa{};
+    sa.sa_sigaction = on_sample;
+    sa.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigaction(SIGPROF, &sa, nullptr);
+    std::vector<timer_t> timers;
+    for (size_t k = 0; k < count; k++) {
+        // The thread's CPU-time clock (Linux: MAKE_THREAD_CPUCLOCK(tid, CPUCLOCK_SCHED)).
+        clockid_t clock = clockid_t((~uint32_t(tids[k]) << 3) | 6);
+        sigevent sev{};
+        sev.sigev_notify = SIGEV_THREAD_ID;
+        sev.sigev_signo = SIGPROF;
+#ifdef sigev_notify_thread_id
+        sev.sigev_notify_thread_id = int(tids[k]);
+#else
+        sev._sigev_un._tid = int(tids[k]);
+#endif
+        timer_t t;
+        if (timer_create(clock, &sev, &t) != 0) continue;
+        itimerspec its{{0, 1'000'000}, {0, 1'000'000}};
+        timer_settime(t, 0, &its, nullptr);
+        timers.push_back(t);
+    }
+    sleep_ns(int64_t(seconds) * 1'000'000'000);
+    for (timer_t t : timers) timer_delete(t);
+    sleep_ns(10'000'000);
+    g_prof_count = 0;
+    uint32_t n = std::min(g_nsamples.load(), kMaxSamples);
+    FILE* f = std::fopen(path.c_str(), "w");
+    if (!f) return false;
+    Dl_info self{};
+    dladdr(reinterpret_cast<void*>(&on_sample), &self);
+    for (uint32_t i = 0; i < n; i++) {
+        const Sample& s = g_samples[i];
+        std::fprintf(f, "%d %llx", s.tid, (unsigned long long)s.guest_lr);
+        for (int k = 0; k < kFrames && s.pc[k]; k++) {
+            Dl_info d{};
+            if (dladdr(reinterpret_cast<void*>(s.pc[k]), &d) && d.dli_fbase) {
+                const char* name = d.dli_fbase == self.dli_fbase ? "self" : d.dli_fname;
+                const char* slash = std::strrchr(name, '/');
+                std::fprintf(f, " %s:%llx", slash ? slash + 1 : name,
+                             (unsigned long long)(s.pc[k] - uint64_t(d.dli_fbase)));
+            } else {
+                std::fprintf(f, " ?:%llx", (unsigned long long)s.pc[k]);
+            }
+        }
+        std::fputc('\n', f);
+    }
+    std::fclose(f);
+    return true;
+}
 
 uint64_t monotonic_ns() {
     timespec ts;

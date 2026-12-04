@@ -77,6 +77,14 @@ struct PipelineKey {
     uint32_t alpha_to_coverage = 0;  // BindMultisampleState (G7)
 };
 VkPipeline graphics_pipeline(const PipelineKey& key, const ProgramLayout& layout);
+// nvn_pipeline_graphics.cpp: compile on worker threads (null while a pipeline is not ready; NX_ASYNC_PIPELINES=0 off).
+bool async_pipelines();
+// nvn_pipeline.cpp: this file's helpers for graphics_pipeline.
+VkShaderStageFlags pipeline_stage_bit(ShaderStage s);
+VkShaderModule pipeline_module_of(const ShaderInfo* s, const uint8_t* kinds, uint32_t unwritten);
+bool pipeline_ufloat_raw();
+// nvn_pipeline_warm.cpp: a pipeline just made is remembered in <data root>/pipelines.manifest for the next runs.
+void pipeline_manifest_note(const PipelineKey& key);
 bool depth_zero_to_one();  // the game asked for NVN depth mode 1 and it is honoured (nvn_pipeline.cpp)
 bool depth_remap();  // NX_CLIP_Z_PATCH: clip z -w..w mapped in the vertex shaders, not by VK_EXT_depth_clip_control
 bool patch_clip_z(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);  // nvn_spirv_clip.cpp
@@ -86,17 +94,28 @@ void clip_z_module(const ShaderInfo* s, std::vector<uint32_t>& code);           
 // 2 signed bits), and a copy of a module with those locations declared as integers and bitcast to float on load.
 uint32_t vertex_int_kind(uint32_t nvn_format);
 bool patch_int_inputs(const std::vector<uint32_t>& in, const uint8_t kinds[16], std::vector<uint32_t>& out);
+// nvn_spirv_interlock.cpp: no VK_EXT_fragment_shader_interlock on the device: the module without the interlock.
+bool strip_interlock_wanted();
+bool strip_interlock(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);
+// nvn_spirv_subgroup.cpp: GroupNonUniform capabilities the module declares but no instruction or built-in uses.
+// nvn_pipeline_graphics.cpp: the async compile worker's queue (the warm-up's jobs wait behind the draws' own).
+void pipeline_submit_low_priority(bool on);
+size_t pipeline_queue_depth();
+bool strip_subgroup_wanted();
+bool strip_subgroup(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);
 // Constant buffer reads with a computed index (c[k][index]) are clamped to the 64 KB a bank can hold, and the
 // set 0 bindings read that way are returned: those are bound zero-padded to 64 KB (nvn_spirv_patch.cpp).
 bool clamp_uniform_indices(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, uint64_t* bindings);
 // Storage buffer bindings the shader writes (nvn_spirv_patch.cpp).
 uint64_t written_storage_bindings(const ShaderInfo* s);
 uint64_t dynamic_uniform_bindings(const ShaderInfo* s);
+uint32_t uniform_read_end(const ShaderInfo* s, uint32_t set, uint32_t binding);  // nvn_uniform_extent.cpp
 // Compute: the shared memory array redeclared with the control section's size (the translator declares 48 KB, past
 // Metal's 32 KB). Fragment: the input locations in `locations` (bit mask) that the vertex stage does not write become
 // private variables holding (0, 0, 0, 1), Maxwell's value for them (nvn_spirv_patch.cpp).
 bool resize_shared_memory(const std::vector<uint32_t>& in, uint32_t bytes, std::vector<uint32_t>& out);
 bool default_unwritten_inputs(const std::vector<uint32_t>& in, uint32_t locations, std::vector<uint32_t>& out);
+bool shuffle_to_quad(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);  // nvn_spirv_quad.cpp
 // The fragment input locations `vs` does not write (0 without both stages).
 uint32_t unwritten_inputs(const ShaderInfo* vs, const ShaderInfo* fs);
 // The code of a stage's module: its SPIR-V with every patch above that applies (`kinds` as patch_int_inputs, or

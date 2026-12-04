@@ -255,6 +255,8 @@ struct Texture : Object {
     // is hashed at most once per submit that samples them, and a change means an upload.
     uint64_t content_hash = 0, hashed_submit = 0;
     bool watched = false;  // large ones: a write watch instead of the hash (write_watch.cpp)
+    // Counted in image->live_textures (image_of) / finalized or re-initialized (texture_image_retired): nvn_image.cpp.
+    std::atomic<bool> image_counted{false}, retired{false};
     std::shared_ptr<GpuImage> image;  // made on first use by the GPU
     std::atomic<uint64_t> last_sampled{0};  // host ns of the last draw that sampled it (kept textures, nvn_objects.cpp)
     ~Texture();  // nvn_vk.cpp: the image is freed once the GPU is done with it
@@ -358,9 +360,33 @@ struct Cmd {
     uint32_t blob = 0;  // index into CmdList::blobs (decoded state, inline data)
 };
 
+// The decoded states and inline data of a list, one after the other in a single buffer. It was a vector of vectors: one heap
+// allocation per bind recorded (and one free when the list died), which showed as malloc/free in the profiles of the PC and
+// the phone's render thread (~3-4%). Read-only once the list is ended, so a view's pointer stays valid.
+struct BlobView {
+    const uint8_t* p = nullptr;
+    size_t n = 0;
+    const uint8_t* data() const { return p; }
+    size_t size() const { return n; }
+};
+struct BlobList {
+    std::vector<uint8_t> bytes;
+    std::vector<uint32_t> ends;  // where blob i ends in `bytes`
+    size_t size() const { return ends.size(); }
+    BlobView operator[](size_t i) const {
+        uint32_t b = i ? ends[i - 1] : 0;
+        return {bytes.data() + b, size_t(ends[i] - b)};
+    }
+    void add(const void* data, size_t n) {
+        const uint8_t* u = static_cast<const uint8_t*>(data);
+        bytes.insert(bytes.end(), u, u + n);
+        ends.push_back(uint32_t(bytes.size()));
+    }
+};
+
 struct CmdList {
     std::vector<Cmd> cmds;
-    std::vector<std::vector<uint8_t>> blobs;
+    BlobList blobs;
     uint64_t handle = 0;     // its NVNcommandHandle
     uint64_t epoch = 0;      // the texture epoch when its recording ended (nvn_incarnation.cpp): what its draws name
     uint32_t skinned = 0;    // NX_TRACE_SKINLISTS: binds of skinned programs (a vertex input at location 6) in it

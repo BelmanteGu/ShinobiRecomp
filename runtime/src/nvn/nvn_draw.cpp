@@ -67,6 +67,8 @@ VkExtent2D g_pass_extent{};
 // before them set (the vertex streams and the viewport of a whole pass): only what differs is recorded. Forgotten
 // at each submit, on another command buffer, and when something else binds a pipeline there (the masked clear's
 // fullscreen draw, nvn_mask_clear.cpp). NX_DRAW_SLOW: forgotten before every draw.
+std::string g_fine_fs;  // NX_GPU_PROFILE=4: fragment shader of the last mark inside the current pass
+
 struct Bound {
     VkCommandBuffer cb = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
@@ -165,7 +167,8 @@ void begin_rendering(VkCommandBuffer cb, const Targets& t) {
         depth.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         depth.loadOp = fresh >> 8 & 1 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
         depth.clearValue.depthStencil = {1.0f, 0};  // far (a fresh depth buffer; the course passes test LESS)
-        depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        static const bool no_depth_store = std::getenv("NX_EXP_DEPTH_NO_STORE") != nullptr;  // measuring only: unsafe
+        depth.storeOp = no_depth_store ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
         extent = {std::min(extent.width, std::max(1u, dimg->width >> level)),
                   std::min(extent.height, std::max(1u, dimg->height >> level))};
     } else {
@@ -356,6 +359,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             std::snprintf(label, sizeof label, "%ux%u L%u fs %s", img ? img->width : 0, img ? img->height : 0,
                           t.views.level[0], fs ? fs->hash.c_str() : "-");
             gpu_profile_mark(cb, label);
+            g_fine_fs.clear();
         }
         begin_rendering(cb, tt);
     }
@@ -417,6 +421,13 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     set_dynamic(cb, vp, sc);
 
     trace_skin(indexed, c, vs, fs);
+    if (gpu_profile_fine() && fs && g_fine_fs != fs->hash) {  // NX_GPU_PROFILE=4: split a pass by fragment shader
+        GpuImage* img = t.color_count && t.colors[0] ? image_of(t.colors[0]) : nullptr;
+        char label[128];
+        std::snprintf(label, sizeof label, "draw %ux%u fs %s", img ? img->width : 0, img ? img->height : 0, fs->hash.c_str());
+        gpu_profile_mark(cb, label);
+        g_fine_fs = fs->hash;
+    }
     if (indexed) {
         uint32_t count = uint32_t(c.i[0]);
         if (g_bound.has_index && g_bound.index.buffer == in.index.buffer && g_bound.index.offset == in.index.offset &&
@@ -559,6 +570,7 @@ void pass_end_only(VkCommandBuffer cb, int reason) {
     // binning may start while this one finishes. A draw whose vertex shader samples a rendered image gets a barrier
     // of its own first (vertex_read_barrier). By default ALL_COMMANDS, as before.
     static const bool no_barrier = std::getenv("NX_NO_PASS_BARRIER") != nullptr;
+    if (gpu_profile_on()) gpu_profile_mark(cb, "pass end: drain + barrier");  // the interval after this mark = the barrier
     if (!no_barrier) {
         VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
@@ -577,11 +589,12 @@ void pass_end_only(VkCommandBuffer cb, int reason) {
     for (uint32_t k = 0; k < 9; k++)  // this pass's targets only (the other slots may name freed images)
         if ((k < g_pass.color_count || (k == 8 && g_pass.depth)) && g_pass_images[k])
             g_pass_images[k]->rendered_at = g_pass_serial;
-    gpu_profile_mark(cb, "outside passes (clears, uploads, copies)");
+    gpu_profile_mark(cb, "between passes: pending clears");  // the interval after this mark = clears_flush
 }
 void draw_end_rendering(VkCommandBuffer cb, int reason) {  // and the pending clears (nvn_clears.cpp)
     pass_end_only(cb, reason);
     clears_flush(cb);
+    if (gpu_profile_on()) gpu_profile_mark(cb, "between passes: uploads, state, transitions");  // until the next mark
 }
 bool pass_open() { return g_rendering; }
 bool pass_open_on(const Targets& t) { return g_rendering && targets_same(g_pass, t); }

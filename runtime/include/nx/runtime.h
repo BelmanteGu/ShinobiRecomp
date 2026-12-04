@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include <nx/cpu.h>
 #include <nx/module.h>
@@ -89,6 +90,22 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
 uint64_t find_symbol(const char* name);  // 0 when not found
 const LoadedModule* module_at(uint64_t addr);
 std::string describe(uint64_t addr);  // "sdk+0x1234 (symbol+0x10)"
+
+// ---- native mode (runtime/src/native_arm64.cpp; Android arm64 only, off unless NX_NATIVE=1 / native=1) -------------
+// The modules' own ARM64 code runs in place instead of the recompiled C++ (still there: the fallback, and the default).
+extern bool g_native_mode;                                     // on once native_prepare has made the modules runnable
+bool native_wanted();                                           // asked for (before the modules are linked)
+bool native_keeps_guest(const char* name);                      // an HLE the game's own code must keep in native mode
+void native_prepare(const std::vector<LoadedModule>& modules);  // load_modules, after the relocations
+void native_call(CPU& c, uint64_t addr);                        // run the game's code at addr with c's registers
+void native_sync_hooks();                                       // after game::after_init: hooked table entries -> native
+// The function a game hook wraps (its table entry before the hook): the recompiled code, or in native mode a host
+// function that runs the game's own code there. Hooks take this instead of the table entry itself. tail: the hook calls
+// it as its very last action (nothing after, its results not looked at); native mode then continues into the game's
+// code from the gate instead of calling it from the host, so no host frame sits between the game's frames (a C++
+// exception thrown inside, IL2CPP's managed ones, unwinds through to the game's own handler).
+Fn hook_original(const LoadedModule* m, uint64_t off, bool tail = false);
+bool native_tail_call(uint64_t target);  // native_arm64.cpp: the current HLE gate continues at target
 
 // ---- HLE ------------------------------------------------------------------------------------------------------
 

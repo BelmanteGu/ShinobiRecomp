@@ -222,6 +222,10 @@ struct ShaderInfo {
     // on use, as before.
     bool masks_known = false;
     uint64_t dynamic_uniforms = 0, written_storage = 0;
+    // Made from the .spv alone by shader_prebuild (the pipeline warm-up, before the game registers the shader): `control`
+    // and `constants` are still empty. A pipeline needs neither; shader_for fills them in this same object when the game
+    // sets the program, so the pipeline made early is the one its draws find.
+    bool prebuilt = false;
 };
 
 // Builds a ShaderInfo from a code block, its control section and the SPIR-V words (no I/O). `resources` = the
@@ -239,6 +243,9 @@ const char* source_name(NvnSource s);
 // per hash). Hashing costs a pass over the block: call it when the program is set, not per draw.
 const ShaderInfo* shader_for(uint64_t code_host, uint64_t control);
 const ShaderInfo* shader_by_hash(const std::string& hash);  // one already loaded, or null
+// The shader of that hash from <data root>/spirv/<hash>.spv without a code block (pipeline warm-up): the cached one if
+// there is one, else a `prebuilt` one. Null if there is no usable .spv (a miss is remembered).
+const ShaderInfo* shader_prebuild(const std::string& hash);
 #endif
 
 }  // namespace nx::nvn

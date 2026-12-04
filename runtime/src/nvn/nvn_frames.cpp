@@ -39,8 +39,11 @@
 #include <tuple>
 #include <vector>
 
+#include <nx/game.h>
+
 #include "nvn_vk.h"
 #include "platform.h"
+#include "phase.h"
 
 namespace nx::nvn {
 
@@ -68,6 +71,8 @@ struct Slot {
     VkSemaphore acquired = VK_NULL_HANDLE;          // a present's swapchain image
     VkDescriptorPool descriptors = VK_NULL_HANDLE;  // made on first use (presents need none)
     bool descriptors_used = false;
+    // Sets allocated ahead, per layout (frame_descriptor_set): emptied when the pool is reset.
+    std::vector<std::pair<VkDescriptorSetLayout, std::vector<VkDescriptorSet>>> spare_sets;
     std::atomic<bool> reset_done{true};  // the janitor reset its pools (nvn_janitor.cpp); frame_begin waits for it
     uint64_t serial = 0;    // in flight until retired; 0: free
     uint64_t ring_end = 0;  // the ring position after this submit's data
@@ -136,6 +141,7 @@ uint64_t g_reuse_clock = 0, g_reused = 0;
 
 void wait_fences(const VkFence* fences, uint32_t n) {
     if (!n) return;
+    ReplayPhase phase_scope("fence wait (the GPU)");
     uint64_t t0 = plat::monotonic_ns();
     VkResult r = p_vkWaitForFences(vk_device(), n, fences, VK_TRUE, kFenceTimeout);
     if (r == VK_TIMEOUT) gpu_hung("a submit did not finish in 2 s");
@@ -173,6 +179,7 @@ bool retire_oldest() {
     wait_fences(fences, queued_fences(*s, kMaxParts, fences));
     gpu_busy_retired(uint32_t(s - g_slots), s->queued);  // NX_GPU_PROFILE=3
     apply_write_backs(*s);
+    s->spare_sets.clear();  // the pool reset below frees them
     // Its command and descriptor pools: reset on the janitor thread (PHASE4.md C2b), or here (NX_JANITOR=0).
     if (janitor_on()) {
         s->reset_done.store(false, std::memory_order_relaxed);
@@ -249,7 +256,11 @@ bool submit_part(VkCommandBuffer cb, VkFence fence, VkSemaphore wait, VkSemaphor
         si.pSignalSemaphores = &signal;
     }
     p_vkResetFences(vk_device(), 1, &fence);
-    VkResult r = p_vkQueueSubmit(vk_queue(), 1, &si, fence);
+    VkResult r;
+    {
+        std::lock_guard q(vk_queue_lock());
+        r = p_vkQueueSubmit(vk_queue(), 1, &si, fence);
+    }
     g_times.encode_ns += plat::monotonic_ns() - t0;
     if (r == VK_ERROR_DEVICE_LOST) gpu_hung("vkQueueSubmit");
     if (r != VK_SUCCESS) log("nvn/vk: vkQueueSubmit failed (%d)", int(r));
@@ -386,7 +397,13 @@ VkCommandBuffer frame_begin(bool replay) {
 // ---- pipelined: the split after the last dispatch ----------------------------------------------------------------
 
 size_t frame_plan_split(const std::vector<std::shared_ptr<CmdList>>& lists) {
-    static const bool off = std::getenv("NX_PIPELINED_NO_SPLIT") != nullptr;
+    // Castlevania: off by default. Split, the HUD's tarot card drew white on the Galaxy A32 (Mali-G52): a texture the
+    // first part renders is read by the second without the order the single submit gives (2026-12-02, a32-performance).
+    // NX_PIPELINED_NO_SPLIT=0 / 1 overrides.
+    static const bool off = [] {
+        if (const char* e = std::getenv("NX_PIPELINED_NO_SPLIT")) return e[0] != '0';
+        return game::is_castlevania();
+    }();
     g_plan_dispatches = g_seen_dispatches = 0;
     g_chunking = g_chunk_draws && g_current, g_chunk_from = UINT64_MAX;  // not with the profile (not called then)
     // NX_COMPUTE_SEPARATE's write-backs are not counted by written_bind_count(): such a submit is waited for whole.
@@ -443,6 +460,15 @@ VkSemaphore frame_rendered_semaphore(uint32_t image) {
     return g_rendered[image];
 }
 
+namespace {
+VkFence g_last_fence = VK_NULL_HANDLE;
+}
+VkFence frame_last_fence() { return g_last_fence; }
+std::mutex& vk_queue_lock() {
+    static std::mutex m;
+    return m;
+}
+
 void frame_submit(VkSemaphore wait, VkSemaphore signal, std::vector<WriteBack> write_backs, bool wait_done) {
     if (!g_current) return;
     Slot& s = *g_current;
@@ -454,6 +480,7 @@ void frame_submit(VkSemaphore wait, VkSemaphore signal, std::vector<WriteBack> w
     if (s.ok) gpu_busy_part_end(uint32_t(&s - g_slots), s.part, s.cbs[s.part]);
     const bool has_last = s.ok && submit_part(s.cbs[s.part], s.fences[s.part], wait, signal);
     if (has_last) s.queued |= 1u << s.part;
+    g_last_fence = has_last ? s.fences[s.part] : VK_NULL_HANDLE;
     if (!s.queued) return;  // nothing ran: no results to copy back, the slot stays free
     s.serial = ++g_submitted;
     s.ring_end = g_head;
@@ -546,17 +573,46 @@ Upload frame_upload_alloc(uint64_t size, uint64_t align) {
     return {g_ring, off, g_ring_ptr + off};
 }
 
+// One descriptor set of `layout` from the current slot's pool. Allocated in batches (NX_SET_BATCH sets per call, default
+// 32): one vkAllocateDescriptorSets per set was 4-5% of the replay thread on the A32 stand-in (a32-performance-0212.md),
+// half of it in the driver; the leftovers stay in the slot until its pool is reset.
 VkDescriptorSet frame_descriptor_set(VkDescriptorSetLayout layout) {
     if (!g_current) return VK_NULL_HANDLE;
     Slot& s = *g_current;
     if (!s.descriptors) s.descriptors = make_descriptor_pool();
     s.descriptors_used = true;
-    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    ai.descriptorPool = s.descriptors;
-    ai.descriptorSetCount = 1;
-    ai.pSetLayouts = &layout;
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    if (p_vkAllocateDescriptorSets(vk_device(), &ai, &set) != VK_SUCCESS) log("nvn/vk: descriptor pool exhausted");
+    static const uint32_t batch = [] {
+        const char* e = std::getenv("NX_SET_BATCH");
+        long n = e ? std::strtol(e, nullptr, 10) : 32;
+        return uint32_t(std::clamp(n, 1L, 256L));
+    }();
+    std::vector<VkDescriptorSet>* spare = nullptr;
+    for (auto& [l, v] : s.spare_sets)
+        if (l == layout) { spare = &v; break; }
+    if (!spare) {
+        s.spare_sets.emplace_back(layout, std::vector<VkDescriptorSet>{});
+        spare = &s.spare_sets.back().second;
+    }
+    if (spare->empty()) {
+        VkDescriptorSetLayout layouts[256];
+        for (uint32_t k = 0; k < batch; k++) layouts[k] = layout;
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = s.descriptors;
+        ai.descriptorSetCount = batch;
+        ai.pSetLayouts = layouts;
+        spare->resize(batch);
+        if (batch == 1 || p_vkAllocateDescriptorSets(vk_device(), &ai, spare->data()) != VK_SUCCESS) {
+            ai.descriptorSetCount = 1;  // the pool is nearly full: one at a time
+            spare->resize(1);
+            if (p_vkAllocateDescriptorSets(vk_device(), &ai, spare->data()) != VK_SUCCESS) {
+                spare->clear();
+                log("nvn/vk: descriptor pool exhausted");
+                return VK_NULL_HANDLE;
+            }
+        }
+    }
+    VkDescriptorSet set = spare->back();
+    spare->pop_back();
     return set;
 }
 

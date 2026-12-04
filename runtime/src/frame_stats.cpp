@@ -100,10 +100,19 @@ void place(int role) {
     cpu_set_t set;
     CPU_ZERO(&set);
     int top = c.clusters - 1;
+    // Two clusters and at least two big cores (Galaxy A32: 6x A55 + 2x A75): no middle tier, so modes 1 and 3 gave both
+    // roles the same big cores and they shared them with whatever else the scheduler put there. Each role gets its own
+    // big core instead (the fast role the last one, the other role the rest), and the guest's other threads stay on the
+    // little cores (place_other_thread). Measured 2026-12-02, docs/castlevania/studies/a32-performance-0212.md.
+    std::vector<int> big;
+    for (size_t k = 0; k < c.cluster.size(); k++)
+        if (c.cluster[k] == top) big.push_back(int(k));
+    const bool split = c.clusters == 2 && big.size() >= 2 && (mode == 1 || mode == 3);
     for (size_t k = 0; k < c.cluster.size(); k++) {
         int cl = c.cluster[k];
         int fast_role = mode == 3 ? 1 : 0;  // the role that gets the fastest cluster; the other the middle ones
         bool in = mode == 2 ? cl > 0
+                  : split ? (role == fast_role ? int(k) == big.back() : cl == top && int(k) != big.back())
                   : role == fast_role ? cl == top
                                       : (c.clusters > 2 ? cl > 0 && cl < top : cl == top);
         if (in) CPU_SET(int(k), &set);
@@ -164,8 +173,32 @@ void thread_counters(uint64_t& cpu_ns, long faults[2], long switches[2]) {
     thread_usage(faults, switches);
 }
 
+// A guest thread other than the two placed roles (Unity's job workers, audio, loading): on a phone with two clusters
+// (no middle tier) it starts on the little cores, so it does not take the big cores from the game's main thread and the
+// replay thread (Unity's workers poll for jobs: on the A32 they were found on the big cores). The game's main thread
+// starts here too and is moved to its big core by frame_thread_tick. NX_OTHERS_LITTLE=0 / 1: off / on whatever the
+// cluster count.
+void place_other_thread() {
+#if defined(__ANDROID__)
+    const Cpus& c = cpus();
+    static const int env = [] { const char* e = std::getenv("NX_OTHERS_LITTLE"); return e ? std::atoi(e) : -1; }();
+    const bool on = env >= 0 ? env > 0 : (c.clusters == 2 && affinity_mode() != 0);
+    if (!on || c.clusters < 2) return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (size_t k = 0; k < c.cluster.size(); k++)
+        if (c.cluster[k] == 0) CPU_SET(int(k), &set);
+    sched_setaffinity(0, sizeof set, &set);
+#endif
+}
+
+std::atomic<int64_t> g_role_tid[2] = {{0}, {0}};
+int64_t role_thread_id(int role) { return g_role_tid[role & 1].load(); }
+void note_role_thread(int role) { g_role_tid[role & 1] = current_thread_id(); }
+
 void frame_thread_tick(int role) {
     Role& r = g_roles[role & 1];
+    if (!r.ticks) g_role_tid[role & 1] = current_thread_id();
 #if defined(__ANDROID__)
     if (r.ticks % 60 == 0) place(role);
     int cpu = sched_getcpu();

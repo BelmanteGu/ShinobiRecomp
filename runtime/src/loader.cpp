@@ -117,6 +117,17 @@ uint64_t hle_address(const char* name) { return hle_address_or(name, missing_stu
 
 const char* hle_current_name() { return t_missing_name; }
 
+// Native mode's gate (native_arm64.cpp): the game called the thunk with this index.
+void hle_dispatch_index(CPU& c, size_t index) {
+    if (index >= g_thunks.size()) fatal("native: call to an unassigned HLE thunk %zu (lr %s)", index, describe(c.x[30]).c_str());
+    const Thunk& th = g_thunks[index];
+    if (g_trace) log("hle %s", th.name.c_str());
+    const char* prev = t_missing_name;
+    t_missing_name = th.name.c_str();
+    th.fn(c);
+    t_missing_name = prev;
+}
+
 // ---- dispatch -------------------------------------------------------------------------------------------------
 
 const LoadedModule* module_at(uint64_t addr) {
@@ -164,6 +175,10 @@ FastModule g_fast[4];
 size_t g_fast_count = 0;
 
 void call(CPU& c, uint64_t t) {
+    if (g_native_mode) [[unlikely]] {
+        for (size_t k = 0; k < g_fast_count; k++)
+            if (t - g_fast[k].base < g_fast[k].text_size) return native_call(c, t);
+    }
     for (size_t k = 0; k < g_fast_count; k++) {
         const FastModule& m = g_fast[k];
         uint64_t off = t - m.base;
@@ -347,7 +362,7 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
             const Symbol& s = mi->symbols[r.sym];
             uint64_t target = 0;
             if (s.type == 2 || s.imported) {
-                if (hle_lookup(s.name)) {
+                if (hle_lookup(s.name) && !native_keeps_guest(s.name)) {
                     target = hle_address(s.name);
                     hle++;
                 }
@@ -366,6 +381,7 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
         }
     }
     log("linked: %zu to HLE, %zu across modules, %zu unresolved", hle, linked, missing);
+    native_prepare(g_modules);  // NX_NATIVE: the modules' own code made runnable in place (off: nothing)
 }
 
 }  // namespace nx

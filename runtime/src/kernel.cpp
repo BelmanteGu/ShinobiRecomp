@@ -81,12 +81,13 @@ CPU& current_cpu() { return t_self->ctx; }
 // monotonic_ns was 4.5% of the game's main thread. ARM64 hosts read the virtual counter directly (user-readable on
 // Android, Linux and macOS), anchored once to monotonic_ns so both clocks keep the same origin and scale (they part
 // only across a device suspend, while the game is paused). NX_TICK_CLOCK=1: clock_gettime as before.
-uint64_t system_tick() {
 #if defined(__aarch64__)
-    struct Counter {
-        uint64_t freq = 0, cnt0 = 0, ns0 = 0;
-        bool on = false;
-    };
+namespace {
+struct Counter {
+    uint64_t freq = 0, cnt0 = 0, ns0 = 0;
+    bool on = false;
+};
+const Counter& tick_counter() {
     static const Counter k = [] {
         Counter r;
         if (std::getenv("NX_TICK_CLOCK")) return r;
@@ -96,6 +97,25 @@ uint64_t system_tick() {
         r.on = r.freq >= 1000000;
         return r;
     }();
+    return k;
+}
+}  // namespace
+#endif
+
+// The counter system_tick() reads (native mode scales the game's own counter reads to the same clock).
+bool tick_counter_params(uint64_t& freq, uint64_t& cnt0, uint64_t& ns0) {
+#if defined(__aarch64__)
+    const Counter& k = tick_counter();
+    freq = k.freq, cnt0 = k.cnt0, ns0 = k.ns0;
+    return k.on;
+#else
+    return false;
+#endif
+}
+
+uint64_t system_tick() {
+#if defined(__aarch64__)
+    const Counter& k = tick_counter();
     if (k.on) {
         uint64_t cnt;
         asm volatile("mrs %0, cntvct_el0" : "=r"(cnt));

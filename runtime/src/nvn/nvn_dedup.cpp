@@ -63,7 +63,14 @@ Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t a
     if (big && size >= big && big_n++ < 3000)
         log("nvn: big buffer copy %llu bytes from host %p (replayed draw %llu)", (unsigned long long)size,
             static_cast<const void*>(p), (unsigned long long)g_stats.done);
-    Upload u = upload_alloc(padded, align);
+    Upload u;
+    if (persist_upload(p, size, padded, align, u)) {  // nvn_persist.cpp: unchanged since an earlier submit, no copy
+        g_copies[p] = {size, padded, u};
+        f = {p, g_generation, {size, padded, u}};
+        g_saved += padded;
+        return u;
+    }
+    u = upload_alloc(padded, align);
     std::memcpy(u.ptr, p, size);
     if (padded > size) std::memset(u.ptr + size, 0, padded - size);
     g_copies[p] = {size, padded, u};
