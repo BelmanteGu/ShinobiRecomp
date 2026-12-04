@@ -104,6 +104,13 @@ void main() {
         float a = rest - 2.0 * code;
         vec2 q = vec2((up.x - s.x) * p.off.w, up.y - s.y);
         float d = length(q);
+        // Cull first: only a pixel near the circle or its word does the font work below. Without this every pixel of
+        // the screen ran both word lookups for every circle (loops over constant arrays: local memory on Mali), and the
+        // Mali-G52 of a Galaxy A32 spent ~65 ms of each frame in this pass.
+        const float wcs = 0.0036;
+        float wex = -(s.z + 0.012);
+        bool near_word = word > 0.5 && q.x <= wex + wcs && q.x >= wex - 49.0 * wcs && abs(q.y) <= 5.0 * wcs;
+        if (d >= s.z + 0.005 && !near_word) continue;
         if (d < s.z)
             c = mix(c, RED, min(1.0, a * 1.5));
         else if (d < s.z + 0.005)
