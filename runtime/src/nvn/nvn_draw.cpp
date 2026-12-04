@@ -382,6 +382,10 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         key.color_formats[k] = img ? view_format(*img, t.views.format[k]) : unused_slot_format();
         if (img && (img->nvn_format == 0x3f || t.views.format[k] == 0x3f)) key.ufloat_colors |= 1u << k;  // G4
     }
+    if (t.color_count && t.colors[0]) {  // ultra wide: the UI drawn into the window (nvn_spirv_stretch.cpp)
+        GpuImage* c0 = image_of(t.colors[0]);
+        if (c0) key.ui_stretch = ui_stretch_for(t.colors[0], c0->width, c0->height);
+    }
     GpuImage* dimg = tt.depth ? image_of(tt.depth) : nullptr;
     key.depth_format = dimg && dimg->aspect != VK_IMAGE_ASPECT_COLOR_BIT ? dimg->format : VK_FORMAT_UNDEFINED;
     VkPipeline pipeline = graphics_pipeline(key, layout);

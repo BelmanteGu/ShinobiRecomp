@@ -22,6 +22,7 @@
 #include <nx/game.h>
 
 #include "nvn.h"
+#include "nvn_vk.h"
 #include "platform.h"
 
 namespace nx {
@@ -99,6 +100,8 @@ uint64_t submits_called() {
 
 // MemoryPoolInvalidateMappedRange / Finalize (nvn_objects.cpp): the CPU reads or frees what submits made so far use.
 void wait_submits_so_far(int site) { wait_submits(submits_called(), site); }
+
+bool is_window_texture(uint64_t texture);  // below
 
 namespace {
 
@@ -197,11 +200,21 @@ void QueueWaitSync(CPU& c) { c.x[0] = 1; }  // NVNboolean (NVNqueue*, const NVNs
 std::mutex g_builders_lock;
 std::map<uint64_t, std::vector<uint64_t>> g_builder_textures;
 
+// Every texture a window was given (is_window_texture: the UI stretch of nvn_spirv_stretch.cpp). Read without a lock
+// on the replay thread: a slot is written once, before any draw into that texture.
+std::atomic<uint64_t> g_window_textures[16];
+
 void WindowBuilderSetTextures(CPU& c) {  // (NVNwindowBuilder*, int numTextures, NVNtexture* const* textures)
     uint64_t builder = c.x[0], arr = c.x[2];
     int n = int(c.x[1]);
     std::vector<uint64_t> v;
     for (int k = 0; k < n && k < 16 && arr; k++) v.push_back(ld<uint64_t>(arr + 8 * k));
+    for (uint64_t t : v) {
+        for (auto& slot : g_window_textures) {
+            uint64_t expected = 0;
+            if (!t || slot.load() == t || slot.compare_exchange_strong(expected, t)) break;
+        }
+    }
     {
         std::lock_guard lk(g_builders_lock);
         g_builder_textures[builder] = std::move(v);
@@ -489,5 +502,18 @@ NX_HLE("nvnWindowGetNumActiveTextures", WindowGetNumActiveTextures);
 NX_HLE("nvnWindowSetNumActiveTextures", WindowSetNumActiveTextures);
 NX_HLE("nvnWindowGetPresentInterval", WindowGetPresentInterval);
 NX_HLE("nvnWindowSetPresentInterval", WindowSetPresentInterval);
+
+bool is_window_texture(uint64_t texture) {
+    // Render targets come as host keys of tagged copies (nvn.h), not the guest NVNtexture* the window was given: the
+    // GPU image behind them is compared instead.
+    GpuImage* img = image_of(texture);
+    if (!img) return false;
+    for (const auto& slot : g_window_textures) {
+        uint64_t v = slot.load(std::memory_order_relaxed);
+        if (!v) return false;
+        if (v == texture || image_of(v) == img) return true;
+    }
+    return false;
+}
 
 }  // namespace nx::nvn

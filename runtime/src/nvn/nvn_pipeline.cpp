@@ -96,20 +96,26 @@ VkShaderStageFlags stage_bit(ShaderStage s) {
 
 // `kinds`: per vertex input location, 0 float or the integer kind of its attribute format (vertex_int_kind).
 // `unwritten`: fragment input locations the vertex stage does not write (default_unwritten_inputs).
-VkShaderModule module_of(const ShaderInfo* s, const uint8_t* kinds = nullptr, uint32_t unwritten = 0) {
-    static std::map<std::tuple<const ShaderInfo*, std::string, uint32_t>, VkShaderModule> cache;
+VkShaderModule module_of(const ShaderInfo* s, const uint8_t* kinds = nullptr, uint32_t unwritten = 0, uint32_t ui_stretch = 0) {
+    static std::map<std::tuple<const ShaderInfo*, std::string, uint32_t, uint32_t>, VkShaderModule> cache;
     // The integer-vertex-input patch (skinned models' bone indices; without it Metal refuses every character's
     // pipeline, DEBUG.md #25/#26). NX_INT_ATTRIBS=0 turns it off.
     static const char* int_env = std::getenv("NX_INT_ATTRIBS");
     static const bool off = int_env && int_env[0] == '0';
     std::string k = kinds && !off ? std::string(reinterpret_cast<const char*>(kinds), 16) : std::string(16, '\0');
-    auto& m = cache[{s, k, unwritten}];
+    auto& m = cache[{s, k, unwritten, ui_stretch}];
     if (!m) {
         ReplayPhase phase_scope("shader module (SPIR-V patch + vkCreateShaderModule)");
         bool is_patched = false;
         const uint8_t* int_kinds = k != std::string(16, '\0') ? reinterpret_cast<const uint8_t*>(k.data()) : nullptr;
         std::vector<uint32_t> code = patched_spirv(s, int_kinds, unwritten, &is_patched);
         if (s->stage == ShaderStage::Vertex) clip_z_module(s, code);  // NX_CLIP_Z_PATCH (nvn_spirv_clip.cpp)
+        if (s->stage == ShaderStage::Vertex && ui_stretch) {  // ultra wide UI (nvn_spirv_stretch.cpp)
+            float kk;
+            std::memcpy(&kk, &ui_stretch, 4);
+            std::vector<uint32_t> stretched;
+            if (patch_stretch_x(code, stretched, kk)) code.swap(stretched);
+        }
         VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         ci.codeSize = code.size() * 4;
         ci.pCode = code.data();
@@ -229,8 +235,8 @@ bool ufloat_raw() {
 
 // What nvn_pipeline_graphics.cpp needs from this file's anonymous namespace.
 VkShaderStageFlags pipeline_stage_bit(ShaderStage s) { return stage_bit(s); }
-VkShaderModule pipeline_module_of(const ShaderInfo* s, const uint8_t* kinds, uint32_t unwritten) {
-    return module_of(s, kinds, unwritten);
+VkShaderModule pipeline_module_of(const ShaderInfo* s, const uint8_t* kinds, uint32_t unwritten, uint32_t ui_stretch) {
+    return module_of(s, kinds, unwritten, ui_stretch);
 }
 bool pipeline_ufloat_raw() { return ufloat_raw(); }
 

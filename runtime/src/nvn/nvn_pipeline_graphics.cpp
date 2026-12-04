@@ -317,7 +317,8 @@ VkPipeline graphics_pipeline(const PipelineKey& key, const ProgramLayout& layout
         auto& st = stages[nstages++];
         st.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         st.stage = VkShaderStageFlagBits(pipeline_stage_bit(s->stage));
-        st.module = pipeline_module_of(s, s == key.vs ? int_kinds : nullptr, s == key.fs ? unwritten : 0);
+        st.module = pipeline_module_of(s, s == key.vs ? int_kinds : nullptr, s == key.fs ? unwritten : 0,
+                                       s == key.vs ? key.ui_stretch : 0);
         st.pName = "main";
     }
 
