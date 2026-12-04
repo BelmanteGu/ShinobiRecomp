@@ -19,7 +19,7 @@ mkdir -p "$VULKAN_SDK" && ln -sfn "$vkinc" "$VULKAN_SDK/Include"
 [ -f "$build/build.ninja" ] || cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static -DNX_GAME=shinobi
-cmake --build "$build" --target shinobi -j"$(getconf _NPROCESSORS_ONLN)"
+cmake --build "$build" --target shinobi -j"${JOBS:-$(getconf _NPROCESSORS_ONLN)}"
 rm -rf "$out" && mkdir -p "$out/lib/arm64-v8a"
 "$ndk/toolchains/llvm/prebuilt/$host/bin/llvm-strip" --strip-unneeded -o "$out/lib/arm64-v8a/libshinobi.so" "$build/libshinobi.so"
 # Launcher (games/shinobi/java: the shared design system io.github.belmantegu.ds + LauncherActivity -> classes.dex), the

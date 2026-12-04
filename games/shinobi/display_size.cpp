@@ -259,26 +259,26 @@ void shinobi_display_size_install() {
 }  // namespace nx
 
 // 1. The size table is called with direct bl only: it needs main regenerated with --hook-wrap 0xeece30 (tools/
-// shinobi_setup.sh gen does). Elsewhere than ELF (macOS) the generated main_00EE57D0_orig must exist (a strong
+// shinobi_setup.sh gen does). Elsewhere than ELF (macOS) the generated main_00EECE30_orig must exist (a strong
 // reference: regenerate first). On ELF the reference is weak, so a main generated without the wrap still links and
 // pieces 2-4 carry the size: the getters map what the startup resolution list (from the table) stored, and the
 // resize check rewrites the backbuffer size and the crop from them.
 #if defined(__ELF__)
-void main_00EE57D0_orig(nx::CPU& c) __attribute__((weak));
+void main_00EECE30_orig(nx::CPU& c) __attribute__((weak));
 namespace nx {
-bool shinobi_size_table_wrapped() { return &main_00EE57D0_orig != nullptr; }
+bool shinobi_size_table_wrapped() { return &main_00EECE30_orig != nullptr; }
 }
 #else
-void main_00EE57D0_orig(nx::CPU& c);
+void main_00EECE30_orig(nx::CPU& c);
 namespace nx {
 bool shinobi_size_table_wrapped() { return true; }
 }
 #endif
 
 // void SizeTable(int* w, int* h): the original writes 1280x720 or 1920x1080.
-void nx_hook_main_00EE57D0(nx::CPU& c) {
+void nx_hook_main_00EECE30(nx::CPU& c) {
     const uint64_t pw = c.x[0], ph = c.x[1];
-    main_00EE57D0_orig(c);
+    main_00EECE30_orig(c);
     if (pw < 0x100000000ull || ph < 0x100000000ull || !nx::g_main) return;
     uint32_t w = nx::ld<uint32_t>(pw), h = nx::ld<uint32_t>(ph);
     uint32_t ow = w, oh = h;
