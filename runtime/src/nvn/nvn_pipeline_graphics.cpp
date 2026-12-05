@@ -84,8 +84,9 @@ bool g_started = false;
 // Before each compile a slot of <data root>/pipelines.crash names the pipeline; if the process dies inside the compile
 // the slot is still set on the next run, and that pipeline goes into <data root>/pipelines.bad: it is never compiled
 // again (its draws are skipped, one object missing instead of a game that cannot start) and the shader pair is logged.
-// A file write survives the process's death without fsync. NX_PIPELINE_QUARANTINE=0 turns it off; delete pipelines.bad
-// to try those pipelines again.
+// A file write survives the process's death without fsync. A first death only makes the pipeline a suspect
+// (pipelines.suspect), a second one quarantines it (see quarantine_load). NX_PIPELINE_QUARANTINE=0 turns it off; delete
+// pipelines.bad to try those pipelines again.
 constexpr size_t kSlotBytes = 128;
 constexpr int kSlots = 4;  // the worker, the replay thread's synchronous builds, spares
 std::unordered_set<uint64_t> g_bad;  // loaded once, then only read
@@ -130,8 +131,26 @@ void quarantine_load() {
             unsigned long long id = 0;
             char vs[40] = {}, fs[40] = {};
             if (r[0] == 'B' && std::sscanf(r, "B %llx %39s %39s", &id, vs, fs) == 3) {
-                mark_bad(id, vs, fs);
-                log("nvn/vk: the last run died compiling the pipeline vs %s + fs %s: quarantined, never compiled again", vs, fs);
+                // Two strikes: a process killed from outside (the user swiping it away, adb force-stop, the system's
+                // low-memory killer) can die inside any compile, so one death only makes the pipeline a suspect
+                // (pipelines.suspect); a second death on the same pipeline quarantines it. A crashing compiler crashes
+                // every time (7 of 7 runs on the POCO F6), so it is still caught, one run later.
+                bool again = false;
+                if (FILE* sf = plat::fopen_utf8(dir + "/pipelines.suspect", "rb")) {
+                    char line[160];
+                    unsigned long long sid = 0;
+                    while (std::fgets(line, sizeof line, sf))
+                        if (std::sscanf(line, "%llx", &sid) == 1 && sid == id) again = true;
+                    std::fclose(sf);
+                }
+                if (again) {
+                    mark_bad(id, vs, fs);
+                    log("nvn/vk: the run died twice compiling the pipeline vs %s + fs %s: quarantined, never compiled again", vs, fs);
+                } else if (FILE* sf = plat::fopen_utf8(dir + "/pipelines.suspect", "ab")) {
+                    std::fprintf(sf, "%016llx %s %s\n", id, vs, fs);
+                    std::fclose(sf);
+                    log("nvn/vk: the last run died compiling the pipeline vs %s + fs %s: a suspect (quarantined if it happens again)", vs, fs);
+                }
             }
         }
     }
