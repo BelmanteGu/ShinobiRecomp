@@ -44,6 +44,7 @@ bool make_dirs(const std::string& path);
 // ---- output ----
 void log_line(const char* line);  // stderr / logcat
 std::string data_root();
+std::string app_files_dir();  // Android: the app's own external files folder (Android/data/<package>/files); "" elsewhere
 void set_input_tick(void (*fn)());  // input_script.cpp: called on every pad read (debug hooks)
 std::string setting(const std::string& key);  // a player setting: config.txt (Android), NX_<KEY> (PC); "" if unset          // where private/ lives ("private" on PC, the app's external files dir on Android)
 

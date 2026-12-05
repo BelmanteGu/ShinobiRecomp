@@ -265,6 +265,8 @@ bool make_dirs(const std::string& path) {
 void log_line(const char* line) { __android_log_write(ANDROID_LOG_INFO, nx::game::kInfo.id, line); }
 
 std::string data_root() { return g_root; }
+std::string g_own;
+std::string app_files_dir() { return g_own; }
 
 std::string setting(const std::string& key) {
     std::ifstream f(g_root + "/config.txt");
@@ -649,6 +651,7 @@ extern "C" void android_main(android_app* app) {
         }
         own = pkg[0] ? std::string("/storage/emulated/0/Android/data/") + pkg + "/files" : shared;
     }
+    nx::plat::g_own = own;
     nx::log("platform: own data folder %s (externalDataPath %s)", own.c_str(),
             app->activity->externalDataPath ? app->activity->externalDataPath : "null");
     {

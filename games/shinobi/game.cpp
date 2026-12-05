@@ -41,6 +41,7 @@ static void set_guest_env(const char* name, const char* value) {
 
 void shinobi_eh_install();  // managed_exceptions.cpp
 void shinobi_display_size_install();  // display_size.cpp
+void shinobi_achievements_install();  // achievements.cpp
 
 // GC_dont_gc (bdwgc inside main): GC_init sets it from the GC_DONT_GC variable (store at main+0xa19cf4), but Unity
 // re-enables collections after start-up (GC_enable lowers it again) and then a collection frees objects the guest
@@ -105,6 +106,7 @@ void game::after_init() {
     }
     shinobi_eh_install();
     shinobi_display_size_install();
+    shinobi_achievements_install();
     if (!std::getenv("NX_GC")) {
         std::thread(gc_guard).detach();
         gc_install_abort();

@@ -27,8 +27,6 @@
     <string name="copied">Copiado</string>
     <string name="error_folder">Não encontrei os dados em %1$s</string>
     <string name="error_save">Não consegui gravar: %1$s</string>
-    <string name="channels_caption">SIGA OS CANAIS</string>
-    <string name="channels_open">Abrir %1$s no app do YouTube ou no navegador?</string>
     <string name="link_fail">Não consegui abrir %1$s</string>
     <string name="tab_game">Jogo</string>
     <string name="tab_game_sub">Tela e controles</string>
@@ -40,12 +38,19 @@
     <string name="opt_xbox_sub">Troca A/B e X/Y para o layout do Xbox em vez do Switch.</string>
     <string name="tab_perf">Desempenho</string>
     <string name="tab_perf_sub">Velocidade e resolução</string>
-    <string name="opt_native">ARM64 nativo</string>
-    <string name="opt_native_sub">O código do jogo roda direto no processador (rápido). Desligado: recompilado.</string>
     <string name="opt_render_height">Resolução interna</string>
-    <string name="opt_render_height_sub">360p é o padrão para aparelhos como o Galaxy A32.</string>
+    <string name="opt_render_height_sub">540p: o equilíbrio entre nitidez e velocidade num Galaxy A32. Menos linhas, mais fps.</string>
     <string name="rh_game">Do jogo</string>
     <string name="fs_off">Desligado</string>
     <string name="opt_frameskip">Frameskip</string>
     <string name="opt_frameskip_sub">Pula quadros na tela quando o aparelho não aguenta.</string>
+    <string name="opt_ui_stretch">Esticar interface 16:9</string>
+    <string name="opt_ui_stretch_sub">Vinhetas, painéis e sombras dos diálogos ocupam a tela toda no ultra wide.</string>
+    <string name="opt_touch">Controles na tela</string>
+    <string name="opt_touch_sub">Desligue ao jogar com controle: a imagem fica mais leve.</string>
+    <string name="opt_fps_cap">Limitar FPS</string>
+    <string name="opt_fps_cap_sub">Um ritmo fixo fica mais suave que oscilar, e o aparelho esquenta menos.</string>
+    <string name="cap_none">Sem limite</string>
+    <string name="opt_show_fps">Mostrar FPS</string>
+    <string name="opt_show_fps_sub">Contador no canto superior esquerdo.</string>
 </resources>

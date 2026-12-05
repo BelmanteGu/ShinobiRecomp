@@ -40,7 +40,7 @@ import java.util.List;
 
 /**
  * The home screen in the family's design system (the split layout, like Ultra Street Fighter IV and Diablo III):
- * logo, channels and the state of the game files on the left, Play / Options / Game files / Quit on the right, over
+ * logo and the state of the game files on the left, Play / Options / Game files / Quit on the right, over
  * the key art. Play starts android.app.NativeActivity (libshinobi.so). Without the all-files permission it asks for
  * it; without the data it asks for the folder (ACTION_OPEN_DOCUMENT_TREE). The chosen folder is saved to
  * <files>/data_root.txt (GameFolder) and the Options go to <folder>/config.txt (ConfigStore).
@@ -97,8 +97,6 @@ public class LauncherActivity extends Activity {
             @Override public void onDetails() { showDetails(); }
             @Override public void onPrimary() { primaryAction(); }
         });
-        ChannelsGroup channels = new ChannelsGroup(this, DsKit.of(ui));
-        if (!screen.setExtra(channels.flow(true))) channels.flow(false);
 
         options = new OptionsPanel(ui, new OptionsEngine(tabs(), config, new Env()), getString(R.string.version, versionName()), new OptionsPanel.Host() {
             @Override public void onAction(String key) {}
@@ -123,14 +121,19 @@ public class LauncherActivity extends Activity {
         return Arrays.asList(
             new TabSpec("game", "gamepad-2",
                 OptionSpec.bool("ultrawide").def("1").icon("monitor"),
+                OptionSpec.bool("ui_stretch").def("1").icon("monitor"),
+                OptionSpec.bool("touch").def("1").icon("gamepad-2"),
                 OptionSpec.bool("docked").def("0").icon("gauge"),
                 OptionSpec.bool("xbox").def("0").icon("gamepad-2")),
             new TabSpec("perf", "gauge",
-                OptionSpec.bool("native").def("1").icon("gauge"),
                 OptionSpec.choice("render_height",
-                    new OptionSpec.Choice("360", "360p"), new OptionSpec.Choice("540", "540p"),
-                    new OptionSpec.Choice("720", "720p"), new OptionSpec.Choice("1080", "1080p"),
-                    new OptionSpec.Choice("", "@rh_game")).icon("monitor"),
+                    new OptionSpec.Choice("540", "540p"), new OptionSpec.Choice("360", "360p"),
+                    new OptionSpec.Choice("480", "480p"), new OptionSpec.Choice("720", "720p"),
+                    new OptionSpec.Choice("1080", "1080p"), new OptionSpec.Choice("", "@rh_game")).icon("monitor"),
+                OptionSpec.choice("fps_cap",
+                    new OptionSpec.Choice("", "@cap_none"), new OptionSpec.Choice("30", "30"),
+                    new OptionSpec.Choice("40", "40"), new OptionSpec.Choice("45", "45")).icon("gauge"),
+                OptionSpec.bool("show_fps").def("0").icon("gauge"),
                 OptionSpec.choice("frameskip",
                     new OptionSpec.Choice("0", "@fs_off"), new OptionSpec.Choice("1", "1"),
                     new OptionSpec.Choice("2", "2")).icon("gauge")));
@@ -293,6 +296,8 @@ public class LauncherActivity extends Activity {
 
     // ---- Starting the game ----
 
+    private static final int REQ_CLOUD = 0x5701;
+
     private void startGame() {
         try {
             folder.save(root);
@@ -300,10 +305,64 @@ public class LauncherActivity extends Activity {
             DsDialog.alert(this, getString(R.string.error_save, e.getMessage()));
             return;
         }
+        // Station-Z first: it asks the cloud before the game reads the save (without the app, a login or a plan it
+        // comes straight back), then the game opens from onActivityResult.
+        try {
+            startActivityForResult(br.com.stationz.cloud.StationCloudGate.intent(this), REQ_CLOUD);
+        } catch (Exception e) {
+            openGame();
+        }
+    }
+
+    private void openGame() {
         Intent i = new Intent();
         i.setClassName(this, "android.app.NativeActivity");
         startActivity(i);
         finish();
+    }
+
+    /**
+     * After a cloud save replaced the one on the phone: the achievements unlocked here (the save's
+     * stationz_conquistas.txt in the backup the library made first) are added to the restored ones, the earliest date
+     * of each kept, so restoring an older save never locks an achievement again.
+     */
+    private void mergeAchievements() {
+        File backup = br.com.stationz.cloud.StationCloud.lastBackup(this);
+        File ext = getExternalFilesDir(null);
+        if (backup == null || ext == null) return;
+        File state = new File(ext, "save/stationz_conquistas.txt");
+        java.util.TreeMap<String, String> dates = new java.util.TreeMap<>();
+        readDates(state, dates);
+        try (java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(new java.io.FileInputStream(backup))) {
+            for (java.util.zip.ZipEntry e; (e = z.getNextEntry()) != null; ) {
+                if (!e.getName().endsWith("stationz_conquistas.txt")) continue;
+                java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(z, "UTF-8"));
+                for (String line; (line = r.readLine()) != null; ) addDate(line, dates);
+            }
+        } catch (Exception ignored) {
+            return;
+        }
+        StringBuilder b = new StringBuilder();
+        for (java.util.Map.Entry<String, String> e : dates.entrySet()) b.append(e.getKey()).append(' ').append(e.getValue()).append('\n');
+        try (java.io.FileOutputStream o = new java.io.FileOutputStream(state)) {
+            o.write(b.toString().getBytes("UTF-8"));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void readDates(File f, java.util.Map<String, String> dates) {
+        if (!f.isFile()) return;
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f))) {
+            for (String line; (line = r.readLine()) != null; ) addDate(line, dates);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void addDate(String line, java.util.Map<String, String> dates) {
+        String[] p = line.trim().split(" ");
+        if (p.length != 2) return;
+        String old = dates.get(p[0]);
+        if (old == null || p[1].compareTo(old) < 0) dates.put(p[0], p[1]);  // ISO 8601 UTC: text order is time order
     }
 
     /** "Arquivos do jogo": the data .zip is imported into the app (no permission needed), or a folder is picked. */
@@ -356,6 +415,11 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == REQ_CLOUD) {
+            if (data != null && data.getBooleanExtra(br.com.stationz.cloud.StationCloudGate.EXTRA_RESTORED, false)) mergeAchievements();
+            openGame();
+            return;
+        }
         if (request == PICK_ZIP && result == RESULT_OK && data != null && data.getData() != null) {
             importZip(data.getData());
             return;

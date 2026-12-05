@@ -13,8 +13,8 @@ import java.util.List;
  * The Options values over <game folder>/config.txt. NX_ lines become environment variables on the native side; other
  * keys (render_height) are read with plat::setting. Every other line of the file is kept as it is.
  *
- * Defaults follow the Castlevania port's Galaxy A32 measurements (docs/castlevania/studies/a32-performance-0212.md in
- * CastlevaniaRecomp): native ARM64 code, the frame at 360 lines as wide as the phone, pipelined submits, the game's
+ * Defaults from the Galaxy A32 (docs/PROGRESS.md): native ARM64 code (always: no option), the frame at 540 lines as
+ * wide as the phone, pipelined submits, the game's
  * main thread and the replay thread on one big core each. They are written into config.txt the first time the folder
  * is known, so the native side sees them without the Options ever being opened.
  */
@@ -24,9 +24,13 @@ final class ConfigStore implements ValueStore {
         {"ultrawide", "NX_DISPLAY_RES", "auto"},
         {"docked", "NX_HANDHELD", "1"},
         {"xbox", "NX_XBOX_LAYOUT", null},
-        {"native", "NX_NATIVE", "1"},
-        {"render_height", "render_height", "360"},
+        {"ui_stretch", "NX_UI_STRETCH", "1"},
+        {"touch", "NX_TOUCH_OVERLAY", "1"},
+        {"render_height", "render_height", "540"},
+        {"fps_cap", "NX_FPS_CAP", null},
+        {"show_fps", "NX_SHOW_FPS", "0"},
         {"frameskip", "NX_FRAMESKIP", "0"},
+        {null, "NX_NATIVE", "1"},
         {null, "NX_PIPELINED", "2"},
         {null, "NX_AFFINITY", "3"},
     };
@@ -83,11 +87,22 @@ final class ConfigStore implements ValueStore {
     private void writeDefaults() {
         List<String> all = lines();
         boolean changed = false;
-        for (String[] k : KEYS)
-            if (k[2] != null && raw(k[1]) == null) {
+        // Native ARM64 only: an older config's NX_NATIVE=0 (the recompiled code) is turned back on.
+        if ("0".equals(raw("NX_NATIVE"))) {
+            List<String> keep = new ArrayList<>();
+            for (String line : all) if (!line.trim().startsWith("NX_NATIVE=")) keep.add(line);
+            all = keep;
+            changed = true;
+        }
+        for (String[] k : KEYS) {
+            if (k[2] == null) continue;
+            boolean present = false;
+            for (String line : all) present |= line.trim().startsWith(k[1] + "=");
+            if (!present) {
                 all.add(k[1] + "=" + k[2]);
                 changed = true;
             }
+        }
         if (changed) write(all);
     }
 
@@ -100,7 +115,7 @@ final class ConfigStore implements ValueStore {
         switch (key) {
             case "ultrawide": return !v.isEmpty() && !v.equals("off") && !v.equals("0") ? "1" : "0";
             case "docked": return v.equals("0") ? "1" : "0";
-            case "render_height": return v;
+            case "render_height": case "fps_cap": return v;
             case "frameskip": return v.isEmpty() ? "0" : v;
             default: return v.equals("1") ? "1" : "0";
         }
@@ -115,7 +130,7 @@ final class ConfigStore implements ValueStore {
         switch (key) {
             case "ultrawide": text = on ? "auto" : "off"; break;
             case "docked": text = on ? "0" : "1"; break;
-            case "render_height": case "frameskip": text = value; break;
+            case "render_height": case "frameskip": case "fps_cap": text = value; break;
             default: text = on ? "1" : "0"; break;
         }
         List<String> keep = new ArrayList<>();

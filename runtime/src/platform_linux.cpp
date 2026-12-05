@@ -309,6 +309,7 @@ bool make_dirs(const std::string& path) {
 
 void log_line(const char* line) { std::fprintf(stderr, "%s\n", line); }
 
+std::string app_files_dir() { return ""; }
 std::string data_root() {
     const char* r = std::getenv("NX_DATA_ROOT");
     return r ? r : nx::game::kInfo.pc_data_root;

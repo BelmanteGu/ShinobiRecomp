@@ -89,6 +89,33 @@ bool word_pixel(uint word, vec2 q, float ex, float ey, float cs) {
 
 const vec3 RED = vec3(0.93, 0.13, 0.12);
 
+// Digits 0-9 (5x7, rows top first) for the FPS counter: shape[31] = (fps, 1 when shown, 0, 0), drawn at the top left.
+const uint kDigit[70] = uint[70](
+    14u,17u,19u,21u,25u,17u,14u,  4u,12u,4u,4u,4u,4u,14u,  14u,17u,1u,2u,4u,8u,31u,  31u,2u,4u,2u,1u,17u,14u,
+    2u,6u,10u,18u,31u,2u,2u,  31u,16u,30u,1u,1u,17u,14u,  6u,8u,16u,30u,17u,17u,14u,  31u,1u,2u,4u,8u,8u,8u,
+    14u,17u,17u,14u,17u,17u,14u,  14u,17u,17u,15u,1u,2u,12u);
+
+// The counter's colour at upright uv `up` over `c`: a dark box with up to three white digits.
+vec3 fps_counter(vec2 up, vec3 c) {
+    vec4 f = ov.shape[31];
+    if (f.y < 0.5) return c;
+    const float cs = 0.0075;                          // one font pixel, in target heights
+    vec2 q = vec2(up.x * p.off.w, up.y) - vec2(0.012, 0.012);  // from the box's corner, in heights
+    if (q.x < 0.0 || q.y < 0.0 || q.x > 19.0 * cs || q.y > 9.0 * cs) return c;
+    uint v = uint(clamp(f.x, 0.0, 999.0) + 0.5);
+    uint n = v >= 100u ? 3u : v >= 10u ? 2u : 1u;
+    ivec2 cell = ivec2(floor((q - vec2(cs, cs)) / cs));
+    vec3 o = mix(c, vec3(0.0), 0.6);
+    if (cell.y < 0 || cell.y > 6 || cell.x < 0) return o;
+    uint k = uint(cell.x) / 6u, x = uint(cell.x) % 6u;
+    if (k >= n || x > 4u) return o;
+    uint d = n - 1u - k, w = v;
+    for (uint i = 0u; i < d; i++) w /= 10u;
+    w %= 10u;
+    bool on = ((kDigit[w * 7u + uint(cell.y)] >> (4u - x)) & 1u) != 0u;
+    return on ? vec3(1.0) : o;
+}
+
 void main() {
     vec2 up = mat2(p.rot.xy, p.rot.zw) * uv + p.off.xy;
     vec2 b = (up - p.box.xy) / p.box.zw;
@@ -137,5 +164,5 @@ void main() {
             else if (shadow) c = mix(c, vec3(0.0), 0.8);
         }
     }
-    color = vec4(c, 1.0);
+    color = vec4(fps_counter(up, c), 1.0);
 }
