@@ -19,20 +19,36 @@ import java.util.List;
  * is known, so the native side sees them without the Options ever being opened.
  */
 final class ConfigStore implements ValueStore {
-    /** option key, config.txt key, default value in config.txt (null: nothing written) */
+    /**
+     * option key, config.txt key, default written into config.txt (null: no line), kind: "bool" (1 / 0), "choice"
+     * (the value as it is; "" removes the line: the runtime's own default), "wide" (on: auto, off: off).
+     */
     private static final String[][] KEYS = {
-        {"ultrawide", "NX_DISPLAY_RES", "auto"},
-        {"docked", "NX_HANDHELD", "1"},
-        {"xbox", "NX_XBOX_LAYOUT", null},
-        {"ui_stretch", "NX_UI_STRETCH", "1"},
-        {"touch", "NX_TOUCH_OVERLAY", "1"},
-        {"render_height", "render_height", "540"},
-        {"fps_cap", "NX_FPS_CAP", null},
-        {"show_fps", "NX_SHOW_FPS", "0"},
-        {"frameskip", "NX_FRAMESKIP", "0"},
-        {null, "NX_NATIVE", "1"},
-        {null, "NX_PIPELINED", "2"},
-        {null, "NX_AFFINITY", "3"},
+        // Image
+        {"display_res", "NX_DISPLAY_RES", "auto", "choice"},
+        {"ui_stretch", "NX_UI_STRETCH", "1", "bool"},
+        {"handheld", "NX_HANDHELD", "1", "choice"},
+        {"render_height", "render_height", "540", "choice"},
+        {"render_scale", "render_scale", null, "choice"},
+        {"fxaa", "fxaa", "0", "bool"},
+        {"fsr", "fsr", "0", "bool"},
+        {"fsr_sharpness", "fsr_sharpness", null, "choice"},
+        // Performance
+        {"fps_cap", "NX_FPS_CAP", null, "choice"},
+        {"frameskip", "NX_FRAMESKIP", "0", "choice"},
+        {"pipelined", "NX_PIPELINED", "2", "choice"},
+        {"mem_limit", "NX_MEM_LIMIT_GB", null, "choice"},
+        {"affinity", "NX_AFFINITY", "3", "choice"},
+        {"chunk_draws", "NX_SUBMIT_CHUNK_DRAWS", null, "choice"},
+        {"pipeline_cache", "NX_PIPELINE_CACHE", null, "bool_default_on"},
+        {"gpu_turbo", "NX_GPU_TURBO", "0", "bool"},
+        // Controls, sound, diagnostics
+        {"touch", "NX_TOUCH_OVERLAY", "1", "bool"},
+        {"xbox", "NX_XBOX_LAYOUT", null, "bool"},
+        {"mute", "NX_MUTE", null, "bool"},
+        {"show_fps", "NX_SHOW_FPS", "0", "bool"},
+        // Not an option: the game's own code always runs natively (NX_NATIVE=0 from an old config is turned back on).
+        {null, "NX_NATIVE", "1", "hidden"},
     };
 
     private File dir;
@@ -112,11 +128,9 @@ final class ConfigStore implements ValueStore {
         if (e == null) return "0";
         String v = raw(e[1]);
         if (v == null) v = e[2] == null ? "" : e[2];
-        switch (key) {
-            case "ultrawide": return !v.isEmpty() && !v.equals("off") && !v.equals("0") ? "1" : "0";
-            case "docked": return v.equals("0") ? "1" : "0";
-            case "render_height": case "fps_cap": return v;
-            case "frameskip": return v.isEmpty() ? "0" : v;
+        switch (e[3]) {
+            case "choice": return v;
+            case "bool_default_on": return v.equals("0") ? "0" : "1";
             default: return v.equals("1") ? "1" : "0";
         }
     }
@@ -125,17 +139,15 @@ final class ConfigStore implements ValueStore {
     public void set(String key, String value) {
         String[] e = entry(key);
         if (e == null || file() == null) return;
-        boolean on = "1".equals(value);
         String text;
-        switch (key) {
-            case "ultrawide": text = on ? "auto" : "off"; break;
-            case "docked": text = on ? "0" : "1"; break;
-            case "render_height": case "frameskip": case "fps_cap": text = value; break;
-            default: text = on ? "1" : "0"; break;
+        switch (e[3]) {
+            case "choice": text = value == null ? "" : value; break;
+            case "bool_default_on": text = "1".equals(value) ? "" : "0"; break;
+            default: text = "1".equals(value) ? "1" : "0"; break;
         }
         List<String> keep = new ArrayList<>();
         for (String line : lines()) if (!line.trim().startsWith(e[1] + "=")) keep.add(line);
-        if (!text.isEmpty()) keep.add(e[1] + "=" + text);  // empty: no line, the game's own
+        if (!text.isEmpty()) keep.add(e[1] + "=" + text);  // empty: no line, the runtime's own default
         write(keep);
     }
 
