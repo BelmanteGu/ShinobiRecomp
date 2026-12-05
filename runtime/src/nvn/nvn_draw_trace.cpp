@@ -11,6 +11,7 @@
 #include <string>
 
 #include "nvn_draw_state.h"
+#include "platform.h"
 
 namespace nx::nvn::replay {
 
@@ -599,7 +600,27 @@ bool debug_shader_overrides(const std::vector<const ShaderInfo*>*& shaders, cons
         }
     // NX_SKIP_FS=<hash>,<hash>: draws with those fragment shaders are dropped (to measure what they cost).
     static const std::string skip = std::getenv("NX_SKIP_FS") ? std::getenv("NX_SKIP_FS") : "";
-    return skip.empty() || !fs || skip.find(fs->hash) == std::string::npos;
+    if (!skip.empty() && fs && skip.find(fs->hash) != std::string::npos) return false;
+    // NX_LIVE_SKIP=1: <data root>/skip_fs.txt (hashes, any separators) read again every second, so shaders can be
+    // turned off and on while the game stays where a fault shows (adb push / adb shell echo).
+    static const bool live = std::getenv("NX_LIVE_SKIP") != nullptr;
+    if (!live || !fs) return true;
+    static std::string list;
+    static auto next = std::chrono::steady_clock::time_point{};
+    auto now = std::chrono::steady_clock::now();
+    if (now >= next) {
+        next = now + std::chrono::seconds(1);
+        std::string v;
+        if (FILE* f = std::fopen((plat::data_root() + "/skip_fs.txt").c_str(), "rb")) {
+            char buf[4096];
+            size_t n = std::fread(buf, 1, sizeof buf, f);
+            v.assign(buf, n);
+            std::fclose(f);
+        }
+        if (v != list) log("nvn: live skip now '%s'", v.c_str());
+        list = v;
+    }
+    return list.find(fs->hash) == std::string::npos;
 }
 
 }  // namespace nx::nvn::replay
