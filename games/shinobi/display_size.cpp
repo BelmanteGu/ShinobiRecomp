@@ -227,6 +227,33 @@ bool wrap(const LoadedModule* m, uint64_t off, Fn with, Fn& orig, const char* wh
     return true;
 }
 
+// Hor+ (the camera at a wider aspect shows more to the sides, the same height as at 16:9).
+// CameraManager.ApplyParametersToCamera(CameraParameters param) (main+0x22D2A90, v262144; param by reference in x1,
+// FieldOfView at +0x18) takes the field of view as HORIZONTAL and sets Camera.fieldOfView to
+// HorizontalToVerticalFieldOfView(fov, camera.aspect): at the phone's 2.15:1 the vertical view shrinks against 16:9,
+// so the scene is framed tighter than the art was laid out for (Vert-), and layers authored for the 16:9 framing (the
+// ground fog of the snowy village) show their hard edges. The horizontal FOV is widened here so that the vertical one
+// comes out as at 16:9: tan(h'/2) = tan(h/2) * aspect / (16/9). NX_UW_HORPLUS=0: the game's own Vert-.
+constexpr uint64_t kApplyCamera = 0x22D2A90;
+Fn g_apply_camera_orig = nullptr;
+
+void apply_camera(CPU& c) {
+    const Target& t = target();
+    uint64_t param = c.x[1];
+    if (t.on && param && t.h) {
+        double aspect = double(t.w) / double(t.h);
+        float h = ld<float>(param + 0x18);
+        if (h > 1.f && h < 170.f && aspect > 16.0 / 9 + 0.01) {
+            constexpr double kRad = 3.14159265358979323846 / 180.0;
+            double wide = 2.0 * std::atan(std::tan(h * kRad / 2) * aspect / (16.0 / 9)) / kRad;
+            st<float>(param + 0x18, float(wide));
+            static std::atomic<int> n{0};
+            if (limited_log(n, 3)) log("display size: camera fov %.2f -> %.2f horizontal (Hor+ at %.3f:1)", h, wide, aspect);
+        }
+    }
+    g_apply_camera_orig(c);
+}
+
 }  // namespace
 
 NX_HLE("nvnTextureBuilderSetSize2D", texture_builder_set_size_2d);
@@ -248,6 +275,9 @@ void shinobi_display_size_install() {
     bool gw = wrap(m, kGetWidth, get_width, g_get_w_orig, "width getter (vtable +0xb0)");
     bool gh = wrap(m, kGetHeight, get_height, g_get_h_orig, "height getter (vtable +0xb8)");
     if (gw != gh) log("display size: only one size getter wrapped: width and height may disagree");
+    if (!(std::getenv("NX_UW_HORPLUS") && std::getenv("NX_UW_HORPLUS")[0] == '0') &&
+        wrap(m, kApplyCamera, apply_camera, g_apply_camera_orig, "CameraManager.ApplyParametersToCamera"))
+        log("display size: Hor+ camera (CameraManager.ApplyParametersToCamera main+0x%llx wrapped)", (unsigned long long)kApplyCamera);
     log("display size: NX_DISPLAY_RES %s: size table (main+0x%llX) %s, window texture size hooked; RenderSurface "
         "main+0x%llx %s; size getters main+0x%llx / main+0x%llx %s",
         v.c_str(), (unsigned long long)kSizeTable,

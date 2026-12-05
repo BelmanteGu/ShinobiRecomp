@@ -336,8 +336,14 @@ VkPipeline graphics_pipeline(const PipelineKey& key, const ProgramLayout& layout
         auto& st = stages[nstages++];
         st.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         st.stage = VkShaderStageFlagBits(pipeline_stage_bit(s->stage));
+        // NX_DEPTH_CLAMP_EMULATE=0: SetDepthClamp ignored on a device without depthClamp (clipped, as before).
+        static const bool clamp_emulate = [] {
+            const char* e = std::getenv("NX_DEPTH_CLAMP_EMULATE");
+            return !(e && e[0] == '0');
+        }();
+        bool clamp_z = s == key.vs && key.depth_clamp && !vk_features().depthClamp && clamp_emulate;
         st.module = pipeline_module_of(s, s == key.vs ? int_kinds : nullptr, s == key.fs ? unwritten : 0,
-                                       s == key.vs ? key.ui_stretch : 0);
+                                       s == key.vs ? key.ui_stretch : 0, clamp_z);
         st.pName = "main";
     }
 

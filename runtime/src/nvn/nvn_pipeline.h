@@ -82,14 +82,16 @@ VkPipeline graphics_pipeline(const PipelineKey& key, const ProgramLayout& layout
 bool async_pipelines();
 // nvn_pipeline.cpp: this file's helpers for graphics_pipeline.
 VkShaderStageFlags pipeline_stage_bit(ShaderStage s);
-VkShaderModule pipeline_module_of(const ShaderInfo* s, const uint8_t* kinds, uint32_t unwritten, uint32_t ui_stretch = 0);
+VkShaderModule pipeline_module_of(const ShaderInfo* s, const uint8_t* kinds, uint32_t unwritten, uint32_t ui_stretch = 0,
+                                  bool clamp_z = false);
 bool pipeline_ufloat_raw();
 // nvn_pipeline_warm.cpp: a pipeline just made is remembered in <data root>/pipelines.manifest for the next runs.
 void pipeline_manifest_note(const PipelineKey& key);
 bool depth_zero_to_one();  // the game asked for NVN depth mode 1 and it is honoured (nvn_pipeline.cpp)
 bool depth_remap();  // NX_CLIP_Z_PATCH: clip z -w..w mapped in the vertex shaders, not by VK_EXT_depth_clip_control
-bool patch_clip_z(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);  // nvn_spirv_clip.cpp
+bool patch_clip_z(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, bool clamp);  // nvn_spirv_clip.cpp
 void clip_z_module(const ShaderInfo* s, std::vector<uint32_t>& code);             // patch_clip_z if depth_remap
+void clamp_z_module(const ShaderInfo* s, std::vector<uint32_t>& code);            // depth clamp emulated (no device feature)
 // nvn_spirv_stretch.cpp: ultra wide, 16:9 UI stretched to the window's width (see that file).
 bool patch_stretch_x(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, float k);
 uint32_t ui_stretch_for(uint64_t color_target, uint32_t width, uint32_t height);  // the key's ui_stretch, 0 off

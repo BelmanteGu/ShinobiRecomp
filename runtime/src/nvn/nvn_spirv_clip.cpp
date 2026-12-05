@@ -16,7 +16,8 @@ enum : uint32_t {
     OpEntryPoint = 15, OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23, OpTypeStruct = 30, OpTypePointer = 32,
     OpConstant = 43, OpFunction = 54, OpFunctionEnd = 56, OpVariable = 59, OpLoad = 61, OpStore = 62,
     OpAccessChain = 65, OpDecorate = 71, OpMemberDecorate = 72, OpCompositeExtract = 81, OpCompositeInsert = 82,
-    OpFAdd = 129, OpFMul = 133, OpReturn = 253,
+    OpFAdd = 129, OpFMul = 133, OpSelect = 169, OpFOrdLessThan = 184, OpFOrdGreaterThan = 186, OpReturn = 253,
+    OpTypeBool = 20,
     DecorationBuiltIn = 11, BuiltInPosition = 0, StorageOutput = 3, ModelVertex = 0,
 };
 
@@ -27,7 +28,8 @@ struct Inst {
 
 }  // namespace
 
-bool patch_clip_z(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) {
+// clamp = false: z = (z + w) / 2 (depth mode 0 remap); true: z clamped to [0, w] (depth clamp where the device has none).
+bool patch_clip_z(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, bool clamp) {
     if (in.size() < 5) return false;
     std::vector<Inst> insts;
     for (size_t i = 5; i < in.size();) {
@@ -36,7 +38,7 @@ bool patch_clip_z(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) {
         insts.push_back({i, in[i] & 0xffff, len});
         i += len;
     }
-    uint32_t bound = in[3], entry = 0, f32 = 0, u32 = 0, v4f = 0, ptr_v4f = 0, zero = 0, half = 0;
+    uint32_t bound = in[3], entry = 0, f32 = 0, u32 = 0, v4f = 0, ptr_v4f = 0, zero = 0, half = 0, boolean = 0, fzero = 0;
     uint32_t block = 0, member = 0, position_var = 0;  // gl_PerVertex member, or a variable decorated Position
     std::map<uint32_t, uint32_t> struct_ptr;             // Output pointer type -> pointee
     size_t first_function = in.size();
@@ -48,6 +50,7 @@ bool patch_clip_z(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) {
         else if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationBuiltIn && w[3] == BuiltInPosition)
             position_var = w[1];
         else if (n.op == OpTypeFloat && n.len == 3 && w[2] == 32) f32 = w[1];
+        else if (n.op == OpTypeBool && n.len == 2) boolean = w[1];
         else if (n.op == OpTypeInt && n.len == 4 && w[2] == 32 && w[3] == 0) u32 = w[1];
         else if (n.op == OpTypeVector && n.len == 4 && w[2] == f32 && w[3] == 4) v4f = w[1];
         else if (n.op == OpTypePointer && n.len == 4 && w[2] == StorageOutput) {
@@ -80,6 +83,10 @@ bool patch_clip_z(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) {
         if (!zero) zero = bound++, globals.insert(globals.end(), {(4u << 16) | OpConstant, u32, zero, member});
     }
     if (!half) half = bound++, globals.insert(globals.end(), {(4u << 16) | OpConstant, f32, half, 0x3f000000u});
+    if (clamp) {
+        if (!boolean) boolean = bound++, globals.insert(globals.end(), {(2u << 16) | OpTypeBool, boolean});
+        fzero = bound++, globals.insert(globals.end(), {(4u << 16) | OpConstant, f32, fzero, 0u});
+    }
 
     out.assign(in.begin(), in.begin() + 5);
     uint32_t function = 0;
@@ -98,8 +105,16 @@ bool patch_clip_z(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) {
             out.insert(out.end(), {(4u << 16) | OpLoad, v4f, v, p});
             out.insert(out.end(), {(5u << 16) | OpCompositeExtract, f32, z, v, 2});
             out.insert(out.end(), {(5u << 16) | OpCompositeExtract, f32, ww, v, 3});
-            out.insert(out.end(), {(5u << 16) | OpFAdd, f32, s, z, ww});
-            out.insert(out.end(), {(5u << 16) | OpFMul, f32, h, s, half});
+            if (clamp) {  // s = z < 0 ? 0 : z; h = s > w ? w : s
+                uint32_t lt = bound++, gt = bound++;
+                out.insert(out.end(), {(5u << 16) | OpFOrdLessThan, boolean, lt, z, fzero});
+                out.insert(out.end(), {(6u << 16) | OpSelect, f32, s, lt, fzero, z});
+                out.insert(out.end(), {(5u << 16) | OpFOrdGreaterThan, boolean, gt, s, ww});
+                out.insert(out.end(), {(6u << 16) | OpSelect, f32, h, gt, ww, s});
+            } else {
+                out.insert(out.end(), {(5u << 16) | OpFAdd, f32, s, z, ww});
+                out.insert(out.end(), {(5u << 16) | OpFMul, f32, h, s, half});
+            }
             out.insert(out.end(), {(6u << 16) | OpCompositeInsert, v4f, r, h, v, 2});
             out.insert(out.end(), {(3u << 16) | OpStore, p, r});
             returns++;
@@ -127,10 +142,24 @@ bool depth_remap() {
 void clip_z_module(const ShaderInfo* s, std::vector<uint32_t>& code) {
     if (!depth_remap()) return;
     std::vector<uint32_t> clipped;
-    if (patch_clip_z(code, clipped))
+    if (patch_clip_z(code, clipped, false))
         code.swap(clipped);
     else
         log("nvn/vk: shader %s: clip z not patched (no gl_Position found)", s->hash.c_str());
+}
+
+// SetDepthClamp on a device without the depthClamp feature (Mali-G52): the vertex z clamped to [0, w] instead, so a
+// layer that crosses the near or far plane (Shinobi's ground fog, a plane seen in perspective) is flattened onto it
+// instead of cut along a hard horizontal line. Per vertex, not per fragment: exact for what lies wholly beyond a plane.
+void clamp_z_module(const ShaderInfo* s, std::vector<uint32_t>& code) {
+    std::vector<uint32_t> clamped;
+    if (patch_clip_z(code, clamped, true)) {
+        code.swap(clamped);
+        static int logged = 0;
+        if (logged++ < 40) log("nvn/vk: shader %s: depth clamp emulated in the vertex shader", s->hash.c_str());
+    }
+    else
+        log("nvn/vk: shader %s: depth clamp not emulated (no gl_Position found)", s->hash.c_str());
 }
 
 }  // namespace nx::nvn
