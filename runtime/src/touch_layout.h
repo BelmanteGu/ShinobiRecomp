@@ -11,7 +11,7 @@ namespace nx::plat {
 struct TouchButton {
     float x, y, r;  // centre across the landscape screen (0..1), radius as a fraction of its height
     uint64_t button;
-    uint8_t word = 0;   // a small word beside the button (shinobi: 1 FRACO, 2 FORTE, 3 PULAR, 4 KUNAI, 5 ROLAR), 0 none
+    uint8_t word = 0;   // what the button does (shinobi: 1 weak, 2 strong, 3 jump, 4 kunai, 5 roll), 0 none; not drawn
     uint8_t label = 0;  // what the button shows: up to two characters, c1 + 16 * c2 (1 A, 2 B, 3 X, 4 Y, 5 L, 6 R, 7 Z, 8 +, 9 -)
 };
 constexpr uint8_t kLabA = 1, kLabB = 2, kLabX = 3, kLabY = 4, kLabL = 5, kLabR = 6, kLabZR = 7 + 16 * 6, kLabPlus = 8,
