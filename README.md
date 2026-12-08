@@ -127,8 +127,7 @@ Tested on one device so far. Reports from other phones are very welcome: open an
 
 ## 💜 Credits
 
-- Runtime and framework from [CastlevaniaRecomp](https://github.com/BelmanteGu/CastlevaniaRecomp) and
-  [SuperMarioWonderRecomp](https://github.com/BelmanteGu/SuperMarioWonderRecomp)
+- Runtime and framework shared with the Projeto Belmante ports CastlevaniaRecomp and SuperMarioWonderRecomp
 - [Ryujinx](https://github.com/Ryubing/Ryujinx)'s shader translator (MIT), used offline to translate the Maxwell
   shaders to SPIR-V; Ryujinx and yuzu were studied as references only
 - [Il2CppDumper](https://github.com/Perfare/Il2CppDumper), [UnityPy](https://github.com/K0lb3/UnityPy),
