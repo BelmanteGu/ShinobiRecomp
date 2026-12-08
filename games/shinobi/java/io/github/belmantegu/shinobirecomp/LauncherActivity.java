@@ -92,7 +92,7 @@ public class LauncherActivity extends Activity {
         spec.menuRight = true;
         spec.item("play", "play", getString(R.string.menu_play), "")
                 .item("options", "sliders-horizontal", getString(R.string.menu_options), "")
-                .item("files", "folder-open", getString(R.string.menu_files), ".zip")
+                .item("files", "folder-open", getString(R.string.menu_files), "NSP + keys")
                 .item("quit", "log-out", getString(R.string.menu_quit), "");
         screen = new HomeScreen(ui, stage, spec, new HomeScreen.Listener() {
             @Override public void onItem(int index) { activate(index); }
