@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shinobi: Art of Vengeance (recomp). The game is libshinobi.so in GameActivity (a NativeActivity with the notice overlay). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.belmantegu.shinobirecomp"
+    android:versionCode="1"
+    android:versionName="0.1.0">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+    <uses-feature android:name="android.hardware.vulkan.version" android:required="true" android:version="0x403000"/>
+    <uses-feature android:name="android.hardware.gamepad" android:required="false"/>
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+    <!-- Station-Z cloud saves and achievements (br.com.stationz.cloud, from the Station-Z sdk/android): the app's provider. -->
+    <queries>
+        <provider android:authorities="com.stationz.cloudsaves"/>
+        <provider android:authorities="com.stationz.testeoff.cloudsaves"/>
+    </queries>
+    <application
+        android:label="Shinobi"
+        android:hasCode="true"
+        android:icon="@mipmap/ic_launcher"
+        android:largeHeap="true"
+        android:isGame="true"
+        android:extractNativeLibs="true"
+        android:appCategory="game">
+        <!-- Station-Z: the save (runtime/src/hle_fs.cpp save_root) and the achievements list (games/shinobi/achievements.cpp). -->
+        <meta-data android:name="br.com.stationz.cloud.SAVE_DIR" android:value="external:save"/>
+        <meta-data android:name="br.com.stationz.cloud.ACHIEVEMENTS_DIR"
+            android:value="documents:Stationz/shinobi-art-of-vengeance/conquistas.json;external:conquistas/conquistas.json"/>
+        <meta-data android:name="br.com.stationz.cloud.GAME_ACTIVITY" android:value="io.github.belmantegu.shinobirecomp.GameActivity"/>
+        <provider
+            android:name="br.com.stationz.cloud.StationCloudInit"
+            android:authorities="io.github.belmantegu.shinobirecomp.stationzcloudinit"
+            android:exported="false"/>
+        <activity
+            android:name="br.com.stationz.cloud.StationCloudGate"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
+        <activity
+            android:name=".LauncherActivity"
+            android:exported="true"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/AppTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".GameActivity"
+            android:exported="true"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+            android:configChanges="density|smallestScreenSize|screenSize|uiMode|screenLayout|orientation|navigation|keyboardHidden|keyboard"
+            android:resizeableActivity="false">
+            <meta-data android:name="android.app.lib_name" android:value="shinobi"/>
+        </activity>
+    </application>
+</manifest>

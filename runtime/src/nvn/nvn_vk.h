@@ -32,6 +32,10 @@ struct GpuImage {
     // without swizzle. MoltenVK returned alpha 0 for that view swizzle on a 2D-array view, so all text was invisible.
     bool alpha_from_r = false;
     uint32_t nvn_format = 0;  // the texture's NVN format
+    // Live textures (initialized, not finalized or re-initialized since) holding this image (image_of, and
+    // texture_image_retired in nvn_objects.cpp). A later texture over the same storage shares it only while one is
+    // live, or when the GPU rendered into it (nvn_image.cpp).
+    std::atomic<int> live_textures{0};
 };
 
 VkDevice vk_device();
@@ -47,6 +51,8 @@ uint32_t memory_type(uint32_t bits, VkMemoryPropertyFlags want);
 GpuImage* image_of(uint64_t texture);
 struct Texture;
 bool texture_gpu_rendered(const Texture& t);  // nvn_image.cpp
+// The texture is no longer the guest's (finalized or re-initialized): its image loses a live owner (nvn_image.cpp).
+void texture_image_retired(Texture& t);
 // NX_1D_IMAGES=1 (bisecting, nvn_pipeline.cpp): NVN 1D and 1D-array textures as Vulkan 1D images, the old way. By
 // default they are 2D / 2D-array images of height 1, which the translated shaders (1D sampled as 2D) can view (G8).
 bool vk_1d_images();
@@ -74,6 +80,9 @@ struct Upload {
     uint64_t offset = 0;
     uint8_t* ptr = nullptr;
 };
+// nvn_persist.cpp: a buffer of 16 KB+ served from a copy of its own kept across submits (false: copy it as before).
+bool persist_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t align, Upload& out);
+
 // What it is bound as, and GPU copies within it and dispatch arguments read from it (nvn_written.cpp).
 constexpr VkBufferUsageFlags kUploadUsage =
     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
@@ -88,6 +97,10 @@ void pipeline_cache_save();
 void note_pipeline_created(uint64_t ns);
 void note_astc_decoded(uint64_t ns);
 void creation_log(uint64_t frames);
+// nvn_pipeline_warm.cpp: pipelines of earlier runs built ahead of the draws that need them (once per present).
+void pipeline_warm_step();
+void pipeline_manifest_flush();
+void pipeline_warm_log();
 Upload upload(const void* data, uint64_t size, uint64_t align);
 
 // Descriptor sets for this submit (freed when it completes).
@@ -119,6 +132,24 @@ bool async_gpu();  // the slots are in use (either mode)
 bool pipelined();  // NX_PIPELINED: fences not waited for, write-backs copied before gpu_submit returns
 // The extensions and memory types that the Android performance plan depends on, logged once (nvn_caps.cpp).
 void log_device_caps(VkPhysicalDevice physical, const std::vector<VkExtensionProperties>& extensions);
+// What the translated shaders and the descriptor code assume of the device, read once when it is made (nvn_caps.cpp).
+// Before that every limit is "unlimited", so nothing is clamped by mistake. The values the Vulkan spec only guarantees
+// at a low floor (16 KB uniform ranges, 16 samplers per stage, 16 KB shared memory) are the ones that differ on phones.
+struct DeviceLimits {
+    uint32_t max_uniform_range = UINT32_MAX, max_storage_range = UINT32_MAX;
+    uint32_t per_stage_uniform = UINT32_MAX, per_stage_storage = UINT32_MAX, per_stage_sampled = UINT32_MAX,
+             per_stage_samplers = UINT32_MAX, per_stage_storage_images = UINT32_MAX;
+    uint32_t shared_memory = UINT32_MAX;
+    uint32_t subgroup_size = 0;               // 0: not reported (Vulkan 1.0 instance)
+    VkShaderStageFlags subgroup_stages = 0;   // stages that can run subgroup operations
+    VkSubgroupFeatureFlags subgroup_ops = 0;  // which operations
+    bool subgroup_known = false;
+};
+void read_device_limits(VkPhysicalDevice physical);
+const DeviceLimits& device_limits();
+// A stage's descriptor counts (nvn_pipeline.cpp, when a layout is built): warns once per kind past the device limit.
+void note_stage_descriptors(const char* shader, uint32_t uniform, uint32_t storage, uint32_t sampled, uint32_t samplers,
+                            uint32_t storage_images);
 uint32_t upload_memory_type(uint32_t bits);
 bool native_r11g11b10();
 bool ubwc_flags();  // MUTABLE_FORMAT only with a format list (nvn_caps.cpp; Android)  // NVN 0x3f as B10G11R11_UFLOAT (nvn_caps.cpp; Android)  // the upload ring's memory type (nvn_caps.cpp)
@@ -127,6 +158,8 @@ VkCommandBuffer frame_begin(bool replay);  // NX_ASYNC_GPU, replay: submits with
 VkSemaphore frame_acquire_semaphore();
 VkSemaphore frame_rendered_semaphore(uint32_t image);
 void frame_submit(VkSemaphore wait, VkSemaphore signal, std::vector<WriteBack> write_backs, bool wait_done);
+VkFence frame_last_fence();  // the fence of the last part frame_submit queued (VK_NULL_HANDLE if none)
+std::mutex& vk_queue_lock();  // vkQueueSubmit / vkQueuePresentKHR: the present thread shares the queue (nvn_vk.cpp)
 void frame_wait_all();
 uint64_t frame_upload_used();
 uint64_t frame_ring_size();  // the slots' upload ring (0: synchronous submits, no ring)
@@ -202,6 +235,8 @@ void clears_log();
 bool pass_open();  // a render pass is being recorded
 // Render pass and framebuffer objects instead of dynamic rendering (nvn_renderpass.cpp, NX_RENDER_PASS_OBJECTS).
 bool render_pass_objects();
+bool dynamic_rendering_available();
+bool pixel_interlock_available();  // nvn_vk.cpp: VK_EXT_fragment_shader_interlock with fragmentShaderPixelInterlock enabled  // nvn_vk.cpp: Vulkan 1.3 on instance and device with dynamicRendering
 VkFormat unused_slot_format();  // a pipeline's format for a colour slot with no image
 VkRenderPass compatible_render_pass(uint32_t count, const VkFormat* colors, VkFormat depth);
 void begin_render_pass(VkCommandBuffer cb, uint32_t count, const VkFormat* formats,
@@ -240,7 +275,9 @@ void debug_snapshot(VkCommandBuffer cb, GpuImage& img, uint64_t draw);
 void debug_snapshots_write();  // nvn_pipeline.cpp: before an image is freed
 
 // nvn_debug.cpp: GPU time per render pass (NX_GPU_PROFILE=1).
-bool gpu_profile_on();  // NX_GPU_PROFILE=1: per-pass labels, every submit waited for (nvn_debug.cpp)
+bool gpu_profile_on();  // NX_GPU_PROFILE=1 or 4: per-pass labels, every submit waited for (nvn_debug.cpp)
+bool gpu_profile_fine();  // NX_GPU_PROFILE=4: also a label per fragment-shader change inside a pass
+void state_time_log(uint64_t frames);  // NX_STATE_TIME=1 (nvn_state.cpp)
 // NX_GPU_PROFILE=3: the GPU's busy time per frame without waits, from per-part timestamps (nvn_gpu_busy.cpp).
 // The janitor thread (nvn_janitor.cpp, NX_JANITOR): pool resets of retired slots, off the replay thread.
 bool janitor_on();

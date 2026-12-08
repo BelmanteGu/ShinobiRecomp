@@ -6,6 +6,10 @@
 #include <cstdio>
 #include <string>
 
+#if defined(__ANDROID__)
+struct AAssetManager;  // <android/asset_manager.h>
+#endif
+
 namespace nx::plat {
 
 // ---- memory: fixed-address reservations (guest pointers are host pointers) ----
@@ -40,6 +44,8 @@ bool make_dirs(const std::string& path);
 // ---- output ----
 void log_line(const char* line);  // stderr / logcat
 std::string data_root();
+std::string app_files_dir();  // Android: the app's own external files folder (Android/data/<package>/files); "" elsewhere
+void set_input_tick(void (*fn)());  // input_script.cpp: called on every pad read (debug hooks)
 std::string setting(const std::string& key);  // a player setting: config.txt (Android), NX_<KEY> (PC); "" if unset          // where private/ lives ("private" on PC, the app's external files dir on Android)
 
 // ---- display, input, audio ----
@@ -81,6 +87,9 @@ void gpu_turbo();  // NX_GPU_TURBO=1: the Adreno GPU at its highest clock (perf_
 // Frame threads and present intervals (frame_stats.cpp): the cores they run on, their CPU time, NX_AFFINITY.
 // role 0: the thread that replays and presents (frame_presented ticks it); 1: the game's main thread.
 void frame_thread_tick(int role);
+void place_other_thread();
+int64_t role_thread_id(int role);
+void note_role_thread(int role);  // this thread is that role (the replay thread at its start), for the profiler  // 0: the replay+present thread, 1: the game's main thread (0 until it ran)  // a new guest thread: the little cores on a two-cluster phone (frame_stats.cpp)
 void frame_presented();  // after each present to the display
 // The last present intervals in ms (oldest first, up to max) and the count of presents so far.
 size_t frame_history(float* out, size_t max, uint64_t& count);
@@ -90,6 +99,11 @@ bool write_watch_add(uint64_t addr, uint64_t size);
 void write_watch_remove(uint64_t addr);
 bool write_watch_take(uint64_t addr);
 bool write_watch_fault(void* at);
+void debug_watch(uint64_t addr, uint64_t len);  // debug: report every store into [addr, addr+len) (write_watch.cpp)
+void write_watch_touch(uint64_t addr, uint64_t size);  // before the kernel writes guest memory (a file read)
+int write_watch_add_slot(uint64_t addr, uint64_t size);  // -1 when full or unsupported
+bool write_watch_take_slot(int slot);                    // written since the last take; re-arms
+void write_watch_remove_slot(int slot);
 // NX_HEADLESS=1: no visible window (it is created hidden) and nothing presented; frames still render and
 // NX_DUMP_FRAMES still writes them. For unattended test runs.
 bool headless();
@@ -114,5 +128,13 @@ void* vulkan_get_instance_proc_addr();
 const char* vulkan_surface_extension();
 // Creates the platform surface for `native_window` (VkInstance, VkSurfaceKHR*), returns a VkResult.
 int vulkan_create_surface(void* instance, void* native_window, uint64_t* surface, void* gipa);
+
+#if defined(__ANDROID__)
+// platform_android_assets.cpp: what the APK carries (assets/variant.txt defaults, files copied to the data folder).
+void apply_apk_variant(AAssetManager* assets);
+void copy_apk_asset_if_missing(AAssetManager* assets, const char* name, const std::string& dst);
+// assets/<name> of the APK (the asset manager is kept by apply_apk_variant); false when there is none.
+bool read_apk_asset(const char* name, std::string& out);
+#endif
 
 }  // namespace nx::plat

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "kernel_state.h"
+#include "phase.h"
 #include "platform.h"
 
 namespace nx {
@@ -106,6 +107,12 @@ static void watchdog(void*) {
                             (long long)t->host_tid, describe(t->entry).c_str());
                     }
             }
+            static const uint64_t kNoLr = 0;  // the replay thread runs host code only: no guest lr
+            if (int64_t r = plat::role_thread_id(0)) {
+                tids.push_back(r);
+                lrs.push_back(&kNoLr);
+                log("profile: replay+present is host tid %lld", (long long)r);
+            }
             log("profile: sampling %zu threads for %d s", tids.size(), seconds);
             bool ok = plat::profile(tids.data(), lrs.data(), tids.size(), seconds, plat::data_root() + "/profile.txt");
             log("profile: %s", ok ? "written to profile.txt" : "not available on this platform");
@@ -133,6 +140,9 @@ static void watchdog(void*) {
 // stall over 100 ms is logged with each thread's most frequent place, to tell what the frame waited for.
 // NX_THREAD_DUMP_AT=<seconds>: once, every guest thread's call chain (frame-pointer walk), to see what a stuck game
 // waits for.
+std::atomic<const char*> g_replay_phase{nullptr};
+std::atomic<const char*> g_game_phase{nullptr};
+
 static void dump_threads() {
     std::lock_guard al(g_all_lock);
     for (auto& w : g_all) {
@@ -148,15 +158,21 @@ static void dump_threads() {
             if (next <= fp) break;
             fp = next;
         }
-        log("threads: %llx %s", (unsigned long long)t->id, chain.c_str());
+        log("threads: %llx %s [wait addr %llx key %llx mutex %llx tag %u]", (unsigned long long)t->id, chain.c_str(),
+            (unsigned long long)t->wait_addr, (unsigned long long)t->wait_key, (unsigned long long)t->wait_mutex,
+            t->wait_tag);
     }
 }
+
+// Debug: every guest thread's call chain now (also used by games/shinobi/gc_hook.cpp, NX_TRACE_ALLOC).
+void dump_guest_threads() { dump_threads(); }
 
 static void stall_sampler(void*) {
     static const char* dump_env = std::getenv("NX_THREAD_DUMP_AT");
     uint64_t dump_at = dump_env ? plat::monotonic_ns() + uint64_t(std::atof(dump_env) * 1e9) : 0;
     uint64_t last_frame = 0, since = plat::monotonic_ns();
     std::map<std::pair<uint64_t, uint64_t>, uint32_t> hits;  // (thread id, guest lr) -> samples
+    std::map<std::string, uint32_t> phases;                   // "replay: <phase>" / "game: <phase>" -> samples
     for (;;) {
         plat::sleep_ns(5'000'000);
         uint64_t f = g_frame, now = plat::monotonic_ns();
@@ -175,13 +191,25 @@ static void stall_sampler(void*) {
                 for (auto& [id, t] : top)
                     log("  thread %llx: %s (%u of %u samples)", (unsigned long long)id, describe(t.first).c_str(),
                         t.second, total[id]);
+                std::vector<std::pair<uint32_t, std::string>> ph;
+                for (auto& [name, n] : phases) ph.push_back({n, name});
+                std::sort(ph.rbegin(), ph.rend());
+                for (size_t k = 0; k < ph.size() && k < 4; k++)
+                    log("  host: %s (%u samples)", ph[k].second.c_str(), ph[k].first);
             }
             hits.clear();
+            phases.clear();
             last_frame = f;
             since = now;
             continue;
         }
         if (!f || now - since < 60'000'000) continue;
+        {
+            const char* r = g_replay_phase.load(std::memory_order_relaxed);
+            const char* g = g_game_phase.load(std::memory_order_relaxed);
+            phases[std::string("replay: ") + (r ? r : "(idle or unmarked)")]++;
+            if (g) phases[std::string("game: ") + g]++;
+        }
         std::lock_guard al(g_all_lock);
         for (auto& w : g_all)
             if (auto t = w.lock(); t && t->started && !t->exited) hits[{t->id, t->ctx.x[30]}]++;

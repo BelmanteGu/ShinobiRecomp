@@ -323,7 +323,7 @@ void frame_dump_write(const GpuImage& img, uint64_t frame) {
 
 namespace {
 
-constexpr uint32_t kMarks = 1024;
+constexpr uint32_t kMarks = 4096;  // 1024 was enough per pass; mode 4 marks every fragment-shader change inside a pass
 VkQueryPool g_queries = VK_NULL_HANDLE;
 std::vector<std::string> g_labels;
 std::map<std::string, std::pair<double, uint64_t>> g_totals;  // label -> (ms, passes)
@@ -331,10 +331,19 @@ double g_period_ns = 1.0;
 
 }  // namespace
 
-bool gpu_profile_on() {
-    static const bool on = std::getenv("NX_GPU_PROFILE") && std::atoi(std::getenv("NX_GPU_PROFILE")) == 1;
-    return on;
+int gpu_profile_mode_1_4() {
+    static const int m = std::getenv("NX_GPU_PROFILE") ? std::atoi(std::getenv("NX_GPU_PROFILE")) : 0;
+    return m;
 }
+
+// NX_GPU_PROFILE=1: per render pass. NX_GPU_PROFILE=4: the same plus a mark at every change of fragment shader inside a pass
+// (label "draw <target WxH> fs <hash>", nvn_draw.cpp), which splits the one big scene pass by shader.
+bool gpu_profile_on() {
+    int m = gpu_profile_mode_1_4();
+    return m == 1 || m == 4;
+}
+
+bool gpu_profile_fine() { return gpu_profile_mode_1_4() == 4; }
 
 void gpu_profile_begin(VkCommandBuffer cb) {
     if (!gpu_profile_on()) return;
@@ -378,7 +387,7 @@ void gpu_profile_log(uint64_t frames) {
     double total = 0;
     for (auto& e : v) total += e.first;
     log("gpu profile: %8.2f ms/frame in all, %zu labels", total / double(frames), v.size());
-    for (size_t k = 0; k < v.size() && k < 10; k++)
+    for (size_t k = 0; k < v.size() && k < (gpu_profile_fine() ? 28u : 10u); k++)
         log("gpu profile: %8.2f ms/frame  %s (%llu passes)", v[k].first / double(frames), v[k].second.c_str(),
             (unsigned long long)g_totals[v[k].second].second);
     g_totals.clear();

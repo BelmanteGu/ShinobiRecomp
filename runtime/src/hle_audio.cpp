@@ -147,6 +147,29 @@ void OpenDefaultAudioOut(CPU& c) {  // (AudioOut*, os::SystemEvent*, const Audio
     c.x[0] = 0;
 }
 
+// The AudioOut getters read the SDK's own AudioOut object, which our opaque handle does not fill: they would answer
+// 0 and FMOD (Unity) would take the output for broken, close it and open it again in a loop (thousands of threads).
+void GetAudioOutSampleRate(CPU& c) { c.x[0] = 48000; }
+void GetAudioOutChannelCount(CPU& c) { c.x[0] = 2; }
+void GetAudioOutSampleFormat(CPU& c) { c.x[0] = 2; }  // SampleFormat_PcmInt16
+void GetAudioOutState(CPU& c) {                         // AudioOutState_Started = 0, _Stopped = 1
+    std::lock_guard lk(g_out.lock);
+    c.x[0] = g_out.started ? 0 : 1;
+}
+void GetAudioOutVolume(CPU& c) {
+    c.v[0].u64[0] = 0;
+    c.v[0].u64[1] = 0;
+    c.v[0].f32[0] = 1.0f;
+}
+void GetAudioOutPlayedSampleCount(CPU& c) {
+    static std::atomic<uint64_t> n{0};
+    c.x[0] = n += 960;
+}
+void GetAudioOutBufferCount(CPU& c) {
+    std::lock_guard lk(g_out.lock);
+    c.x[0] = g_out.queued.size();
+}
+
 void StartAudioOut(CPU& c) {
     std::lock_guard lk(g_out.lock);
     g_out.started = true;
@@ -585,6 +608,14 @@ NX_HLE("_ZN2nn5audio19OpenDefaultAudioOutEPNS0_8AudioOutEPNS_2os11SystemEventERK
 // Unity (Shinobi) opens its output by name: (AudioOut*, SystemEvent*, const char* name, const AudioOutParameter&); the
 // name and the parameter are not used.
 NX_HLE("_ZN2nn5audio12OpenAudioOutEPNS0_8AudioOutEPNS_2os11SystemEventEPKcRKNS0_17AudioOutParameterE", OpenDefaultAudioOut);
+NX_HLE("_ZN2nn5audio21GetAudioOutSampleRateEPKNS0_8AudioOutE", GetAudioOutSampleRate);
+NX_HLE("_ZN2nn5audio23GetAudioOutChannelCountEPKNS0_8AudioOutE", GetAudioOutChannelCount);
+NX_HLE("_ZN2nn5audio23GetAudioOutSampleFormatEPKNS0_8AudioOutE", GetAudioOutSampleFormat);
+NX_HLE("_ZN2nn5audio16GetAudioOutStateEPKNS0_8AudioOutE", GetAudioOutState);
+NX_HLE("_ZN2nn5audio17GetAudioOutVolumeEPKNS0_8AudioOutE", GetAudioOutVolume);
+NX_HLE("_ZN2nn5audio17SetAudioOutVolumeEPNS0_8AudioOutEf", zero);
+NX_HLE("_ZN2nn5audio28GetAudioOutPlayedSampleCountEPKNS0_8AudioOutE", GetAudioOutPlayedSampleCount);
+NX_HLE("_ZN2nn5audio22GetAudioOutBufferCountEPKNS0_8AudioOutE", GetAudioOutBufferCount);
 NX_HLE("_ZN2nn5audio13StartAudioOutEPNS0_8AudioOutE", StartAudioOut);
 NX_HLE("_ZN2nn5audio12StopAudioOutEPNS0_8AudioOutE", StopAudioOut);
 NX_HLE("_ZN2nn5audio13CloseAudioOutEPNS0_8AudioOutE", CloseAudioOut);

@@ -1,5 +1,7 @@
 // A small Horizon kernel: handles, threads, synchronization (mutex/condvar/address arbitration), events,
 // memory and GetInfo. Services (IPC) live in ipc.cpp.
+#include <pthread.h>
+#include <signal.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -79,12 +81,13 @@ CPU& current_cpu() { return t_self->ctx; }
 // monotonic_ns was 4.5% of the game's main thread. ARM64 hosts read the virtual counter directly (user-readable on
 // Android, Linux and macOS), anchored once to monotonic_ns so both clocks keep the same origin and scale (they part
 // only across a device suspend, while the game is paused). NX_TICK_CLOCK=1: clock_gettime as before.
-uint64_t system_tick() {
 #if defined(__aarch64__)
-    struct Counter {
-        uint64_t freq = 0, cnt0 = 0, ns0 = 0;
-        bool on = false;
-    };
+namespace {
+struct Counter {
+    uint64_t freq = 0, cnt0 = 0, ns0 = 0;
+    bool on = false;
+};
+const Counter& tick_counter() {
     static const Counter k = [] {
         Counter r;
         if (std::getenv("NX_TICK_CLOCK")) return r;
@@ -94,6 +97,25 @@ uint64_t system_tick() {
         r.on = r.freq >= 1000000;
         return r;
     }();
+    return k;
+}
+}  // namespace
+#endif
+
+// The counter system_tick() reads (native mode scales the game's own counter reads to the same clock).
+bool tick_counter_params(uint64_t& freq, uint64_t& cnt0, uint64_t& ns0) {
+#if defined(__aarch64__)
+    const Counter& k = tick_counter();
+    freq = k.freq, cnt0 = k.cnt0, ns0 = k.ns0;
+    return k.on;
+#else
+    return false;
+#endif
+}
+
+uint64_t system_tick() {
+#if defined(__aarch64__)
+    const Counter& k = tick_counter();
     if (k.on) {
         uint64_t cnt;
         asm volatile("mrs %0, cntvct_el0" : "=r"(cnt));
@@ -391,6 +413,9 @@ static void thread_main(void* p) {
     KThread* t = static_cast<KThread*>(p);
     t_self = t;
     t->host_tid = plat::current_thread_id();
+#if !defined(_WIN32)
+    t->pt = uint64_t(uintptr_t(pthread_self()));
+#endif
     char name[16];
     std::snprintf(name, sizeof name, "g%llx", (unsigned long long)t->id);
     plat::set_thread_name(name);
@@ -431,6 +456,9 @@ uint32_t create_main_thread(uint64_t stack_size) {
     t->started = true;
     t_self = t.get();
     t->host_tid = plat::current_thread_id();
+#if !defined(_WIN32)
+    t->pt = uint64_t(uintptr_t(pthread_self()));
+#endif
     return t->handle;
 }
 
@@ -448,7 +476,7 @@ static void write_meminfo(uint64_t p, const VmInfo& v) {
     st<uint32_t>(p + 36, 0);
 }
 
-void svc(CPU& c, uint32_t imm, uint64_t pc) {
+static void svc_impl(CPU& c, uint32_t imm, uint64_t pc) {
     if (g_trace) log("svc %#x from %s", imm, describe(pc).c_str());
     uint32_t rc = 0;
     switch (imm) {
@@ -495,6 +523,13 @@ void svc(CPU& c, uint32_t imm, uint64_t pc) {
             auto t = new_thread(c.x[1], c.x[2], c.x[3], int(c.x[4]), int32_t(c.x[5]));
             c.x[1] = t->handle;
             if (g_trace) log("CreateThread %s handle %x", describe(t->entry).c_str(), t->handle);
+            {   // how many, and which function they run (ThreadType+0x68 holds the user function)
+                static std::atomic<uint64_t> created{0};
+                uint64_t n = ++created;
+                if (n <= 3 || n % 500 == 0)
+                    log("CreateThread #%llu: user function %s (from %s)", (unsigned long long)n,
+                        describe(ld<uint64_t>(c.x[2] + 0x68)).c_str(), describe(c.x[30]).c_str());
+            }
             break;
         }
         case 0x09: {  // StartThread(handle)
@@ -689,8 +724,6 @@ void svc(CPU& c, uint32_t imm, uint64_t pc) {
             decommit(c.x[0], c.x[1]);
             vm_set(c.x[0], c.x[1], c.x[0] - kAliasBase < kAliasSize ? kMemFree : kMemInaccessible, 0);
             break;
-        case 0x32:  // SetThreadActivity(handle, activity): host threads cannot be stopped asynchronously; report success
-            break;
         case 0x33:  // GetThreadContext3(out ThreadContext*, handle): an all-zero context (sp 0), never stale stack bytes
             if (c.x[0]) std::memset(reinterpret_cast<void*>(c.x[0]), 0, 0x320);
             break;
@@ -727,6 +760,98 @@ void svc(CPU& c, uint32_t imm, uint64_t pc) {
             rc = 0;
     }
     c.x[0] = rc;
+}
+
+// ---- stop-the-world ---------------------------------------------------------------------------------------------
+// The Unity player stops every other thread (nn::os::SuspendThread, svc 0x32) while it walks the managed heap
+// (IL2CPP liveness: it marks objects by setting bit 0 of their klass word and clears the bits afterwards) and the
+// stock collector. Host threads cannot be stopped from outside, so the stopper sends SIGUSR2: the handler parks a
+// thread that is running guest code (host_depth 0); a thread inside the kernel or an HLE call is not touched and
+// parks when that call returns (HostScope). Threads blocked in a wait are therefore stopped as soon as they wake.
+
+void suspend_point() {
+    KThread* t = t_self;
+    if (!t) return;
+    t->susp_ack = true;
+    uint64_t t0 = plat::monotonic_ns();
+    while (t->susp_req.load(std::memory_order_acquire)) {
+        plat::sleep_ns(50'000);
+        if (plat::monotonic_ns() - t0 > 2'000'000'000ull) {  // a pause that was never resumed
+            log("stop-the-world: thread %llx parked for over 2 s (host depth %d)", (unsigned long long)t->id,
+                t->host_depth.load());
+            t0 = plat::monotonic_ns();
+        }
+    }
+    t->susp_ack = false;
+}
+
+HostScope::HostScope() : t(t_self) {
+    if (t) t->host_depth.fetch_add(1);
+}
+HostScope::~HostScope() {
+    if (!t) return;
+    t->host_depth.fetch_sub(1);
+    if (t->susp_req.load(std::memory_order_acquire) && t->host_depth.load() == 0) suspend_point();
+}
+
+#if !defined(_WIN32)
+static void suspend_signal(int) {
+    KThread* t = t_self;
+    if (t && t->susp_req.load(std::memory_order_acquire) && t->host_depth.load() == 0) suspend_point();
+}
+#endif
+
+static void install_suspend_signal() {
+#if !defined(_WIN32)
+    static std::once_flag once;
+    std::call_once(once, [] {
+        struct sigaction sa{};
+        sa.sa_handler = suspend_signal;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESTART;
+        sigaction(SIGUSR2, &sa, nullptr);
+    });
+#endif
+}
+
+// svcSetThreadActivity(handle, activity): 1 pauses the thread, 0 resumes it. Waits a few ms for the thread to park;
+// one that is inside the kernel (blocked) parks on its way out.
+static void set_thread_activity(CPU& c) {
+    install_suspend_signal();
+    static std::atomic<uint64_t> calls{0}, ns{0};
+    uint64_t t0 = plat::monotonic_ns();
+    struct Count {
+        uint64_t t0;
+        ~Count() {
+            uint64_t n = ++calls;
+            ns += plat::monotonic_ns() - t0;
+            if (n % 500 == 0) log("stop-the-world: %llu thread-activity calls, %llu ms spent", (unsigned long long)n, (unsigned long long)(ns.load() / 1000000));
+        }
+    } count{t0};
+    auto t = std::dynamic_pointer_cast<KThread>(handle_get(uint32_t(c.x[0])));
+    if (!t || t.get() == t_self) return;
+    if (c.x[1] == 0) {
+        t->susp_req.store(0, std::memory_order_release);
+        return;
+    }
+    t->susp_req.store(1, std::memory_order_release);
+#if !defined(_WIN32)
+    if (t->started && !t->exited && t->pt && t->host_depth.load() == 0)
+        pthread_kill((pthread_t)(uintptr_t(t->pt)), SIGUSR2);
+#endif
+    for (int i = 0; i < 100 && !t->susp_ack.load() && !t->exited && t->host_depth.load() == 0; i++)
+        plat::sleep_ns(30'000);
+}
+
+void svc(CPU& c, uint32_t imm, uint64_t pc) {
+    install_suspend_signal();
+    HostScope scope;
+    if (imm == 0x32) {
+        set_thread_activity(c);
+        c.x[0] = 0;
+        return;
+    }
+    svc_impl(c, imm, pc);
 }
 
 }  // namespace nx

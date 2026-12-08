@@ -222,6 +222,7 @@ bool make_dirs(const std::string& path) {
 
 void log_line(const char* line) { std::fprintf(stderr, "%s\n", line); }
 
+std::string app_files_dir() { return ""; }
 std::string data_root() {
     const char* r = std::getenv("NX_DATA_ROOT");
     return r ? r : nx::game::kInfo.pc_data_root;
@@ -297,9 +298,11 @@ static void sample_input() {
             SDL_GamepadButton b;
             uint64_t bit;
         };
+        // NX_XBOX_LAYOUT=1: each face button keeps its Xbox name (A is A) instead of its Switch position.
+        static const bool xbox = std::getenv("NX_XBOX_LAYOUT") && std::getenv("NX_XBOX_LAYOUT")[0] == '1';
         static const Map map[] = {
-            {SDL_GAMEPAD_BUTTON_EAST, kA},           {SDL_GAMEPAD_BUTTON_SOUTH, kB},
-            {SDL_GAMEPAD_BUTTON_NORTH, kX},          {SDL_GAMEPAD_BUTTON_WEST, kY},
+            {SDL_GAMEPAD_BUTTON_EAST, xbox ? kB : kA},  {SDL_GAMEPAD_BUTTON_SOUTH, xbox ? kA : kB},
+            {SDL_GAMEPAD_BUTTON_NORTH, xbox ? kY : kX}, {SDL_GAMEPAD_BUTTON_WEST, xbox ? kX : kY},
             {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, kL},  {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, kR},
             {SDL_GAMEPAD_BUTTON_START, kPlus},       {SDL_GAMEPAD_BUTTON_BACK, kMinus},
             {SDL_GAMEPAD_BUTTON_LEFT_STICK, kStickL}, {SDL_GAMEPAD_BUTTON_RIGHT_STICK, kStickR},

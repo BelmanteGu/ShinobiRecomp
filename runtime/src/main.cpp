@@ -112,6 +112,7 @@ static void nn_main(CPU& c) {
     init_module(c, nx_module_sdk);
     init_module(c, nx_module_main);
     game::after_init();
+    native_sync_hooks();  // native mode: the hooks after_init installed, at the hooked functions' entries
     log("entering nnMain");
     uint64_t real = 0;
     for (size_t k = 0; k < nx_module_main.symbol_count; k++)

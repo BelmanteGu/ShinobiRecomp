@@ -49,3 +49,12 @@ void wait_system_event_hle(CPU& c) {
 NX_HLE("_ZN2nn2os15WaitSystemEventEPNS0_15SystemEventTypeE", wait_system_event_hle);
 
 }  // namespace nx
+
+// nnProfilerRecordHeartbeat: the SDK profiler's per-frame heartbeat (nnMain calls it every frame; no profiler here).
+// Unlinked, every call logged a "missing import" line: one log write per frame.
+namespace nx {
+namespace {
+void profiler_heartbeat(CPU&) {}
+}  // namespace
+NX_HLE("nnProfilerRecordHeartbeat", profiler_heartbeat);
+}  // namespace nx

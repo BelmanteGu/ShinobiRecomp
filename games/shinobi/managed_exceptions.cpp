@@ -54,6 +54,10 @@ NX_HLE("__cxa_throw", cxa_throw);
 
 // From game::after_init.
 void shinobi_eh_install() {
+    if (native_wanted()) {  // the game's own code throws and unwinds with the SDK's libunwind, as on the Switch
+        log("exceptions: native mode, the SDK's own __cxa_throw / unwinder");
+        return;
+    }
     if (std::getenv("NX_NO_GUEST_UNWIND") || !eh_landing_pads("main")) {
         log("exceptions: SDK unwinder (main has %zu landing pads)", eh_landing_pads("main"));
         return;

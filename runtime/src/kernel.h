@@ -1,6 +1,7 @@
 // Kernel objects shared by kernel.cpp and ipc.cpp.
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <memory>
 #include <vector>
@@ -24,6 +25,12 @@ struct KThread : KObject {
     uint64_t tls = 0;
     uint64_t entry = 0;
     int64_t host_tid = 0;
+    // Stop-the-world (svcSetThreadActivity, docs/FRAMEWORK-BASE.md): a stopper sets susp_req and signals the thread;
+    // it parks where it is when it runs guest code (host_depth 0), or on leaving the svc / HLE call it is in.
+    std::atomic<int> susp_req{0};
+    std::atomic<bool> susp_ack{false};
+    std::atomic<int> host_depth{0};  // > 0 while in the kernel or an HLE function
+    uint64_t pt = 0;                 // pthread_t of the host thread (signals)
     uint64_t last_yield = 0;  // svcSleepThread(0) back-off
     uint32_t yields = 0;
     uint64_t last_tick_call = 0;  // nn::os::GetSystemTick back-off
@@ -64,6 +71,14 @@ void handle_close(uint32_t h);
 void notify_all();
 KThread* self_thread();
 void backtrace(CPU& c);
+void suspend_point();  // parks the calling guest thread while a stopper asks for it (kernel.cpp)
+// Marks the calling thread as inside the runtime (not in guest code) for the scope: a stop request is honoured when
+// it ends instead of by signal.
+struct HostScope {
+    KThread* t;
+    HostScope();
+    ~HostScope();
+};
 uint64_t heap_size();  // svcSetHeapSize's current size
 
 // svc_process.cpp
@@ -79,5 +94,7 @@ void init_tls_block(uint64_t block);
 uint32_t ipc_connect(const char* port, uint64_t* out_handle);
 uint32_t ipc_request(CPU& c, uint32_t handle, uint64_t buf, uint64_t size);
 uint32_t map_shared_memory(KSharedMemory& s, uint64_t addr, uint64_t size);
+
+void dump_guest_threads();  // kernel_watch.cpp
 
 }  // namespace nx

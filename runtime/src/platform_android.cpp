@@ -100,6 +100,7 @@ struct ThreadStart {
 static void* thread_entry(void* p) {
     ThreadStart s = *static_cast<ThreadStart*>(p);
     delete static_cast<ThreadStart*>(p);
+    place_other_thread();  // frame_stats.cpp: the guest's threads start on the little cores (two-cluster phones)
     s.fn(s.arg);
     return nullptr;
 }
@@ -264,6 +265,8 @@ bool make_dirs(const std::string& path) {
 void log_line(const char* line) { __android_log_write(ANDROID_LOG_INFO, nx::game::kInfo.id, line); }
 
 std::string data_root() { return g_root; }
+std::string g_own;
+std::string app_files_dir() { return g_own; }
 
 std::string setting(const std::string& key) {
     std::ifstream f(g_root + "/config.txt");
@@ -607,6 +610,23 @@ static void prefault_own_code() {
     }).detach();
 }
 
+namespace {
+// Write watches (write_watch.cpp: persistent buffer copies, watched textures) make guest pages read-only; the first
+// store into one faults here and is let through. Any other fault goes to the handler before ours (debuggerd: the
+// tombstone), as before.
+struct sigaction g_previous_fault[32];
+void on_fault(int sig, siginfo_t* info, void* uc) {
+    if ((sig == SIGSEGV || sig == SIGBUS) && nx::plat::write_watch_fault(info->si_addr)) return;
+    const struct sigaction& prev = g_previous_fault[sig];
+    if (prev.sa_flags & SA_SIGINFO) {
+        if (prev.sa_sigaction) return prev.sa_sigaction(sig, info, uc);
+    } else if (prev.sa_handler != SIG_DFL && prev.sa_handler != SIG_IGN && prev.sa_handler) {
+        return prev.sa_handler(sig);
+    }
+    signal(sig, SIG_DFL);  // no handler before ours: the default action, on the retried instruction
+}
+}  // namespace
+
 extern "C" void android_main(android_app* app) {
     prefault_own_code();
     using namespace nx::plat;
@@ -621,7 +641,24 @@ extern "C" void android_main(android_app* app) {
         while (!chosen.empty() && (chosen.back() == '\r' || chosen.back() == '\n' || chosen.back() == ' ')) chosen.pop_back();
     }
     const std::string shared = !chosen.empty() ? chosen : std::string("/storage/emulated/0/") + nx::game::kInfo.title;
-    const std::string own = app->activity->externalDataPath ? app->activity->externalDataPath : shared;
+    // externalDataPath can come back null for a NativeActivity without Java code: fall back to the app's own folder.
+    std::string own = app->activity->externalDataPath ? app->activity->externalDataPath : "";
+    if (own.empty()) {
+        char pkg[256] = {};
+        if (FILE* f = fopen("/proc/self/cmdline", "r")) {
+            if (!fgets(pkg, sizeof pkg, f)) pkg[0] = 0;
+            fclose(f);
+        }
+        own = pkg[0] ? std::string("/storage/emulated/0/Android/data/") + pkg + "/files" : shared;
+    }
+    nx::plat::g_own = own;
+    nx::log("platform: own data folder %s (externalDataPath %s)", own.c_str(),
+            app->activity->externalDataPath ? app->activity->externalDataPath : "null");
+    {
+        const std::string probe = own + "/analysis/main.bin";
+        const int rc = access(probe.c_str(), R_OK);
+        nx::log("platform: access(%s) = %d (errno %d: %s)", probe.c_str(), rc, rc ? errno : 0, rc ? strerror(errno) : "ok");
+    }
     if (!has_data(own) && !has_all_files_access(app)) {
         request_all_files_access(app);
         while (!has_all_files_access(app)) {  // keep the app responsive until the switch is turned on
@@ -646,26 +683,9 @@ extern "C" void android_main(android_app* app) {
             if (line.rfind("NX_", 0) == 0 && eq != std::string::npos)
                 setenv(line.substr(0, eq).c_str(), line.substr(eq + 1).c_str(), 0);
         }
-        // Then the APK's own defaults (assets/variant.txt, same format): what a build variant turns on (the
-        // "unlocked" APK: NX_TARGET_FPS=120) whatever config.txt an earlier install left; config.txt still wins for a
-        // key it sets. Missing in other games' APKs.
-        if (AAsset* a = AAssetManager_open(app->activity->assetManager, "variant.txt", AASSET_MODE_BUFFER)) {
-            std::string text(static_cast<const char*>(AAsset_getBuffer(a)), size_t(AAsset_getLength(a)));
-            AAsset_close(a);
-            size_t at = 0;
-            while (at < text.size()) {
-                size_t end = text.find('\n', at);
-                std::string line = text.substr(at, end == std::string::npos ? std::string::npos : end - at);
-                at = end == std::string::npos ? text.size() : end + 1;
-                while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
-                auto eq = line.find('=');
-                if (line.rfind("NX_", 0) == 0 && eq != std::string::npos) {
-                    setenv(line.substr(0, eq).c_str(), line.substr(eq + 1).c_str(), 0);
-                    nx::log("platform: APK default %s", line.c_str());
-                }
-            }
-        }
+        nx::plat::apply_apk_variant(app->activity->assetManager);  // platform_android_assets.cpp
         setenv("NX_HANDHELD", "1", 0);
+        nx::plat::copy_apk_asset_if_missing(app->activity->assetManager, "pipelines.manifest", g_root + "/pipelines.manifest");
     }
     // The heap (scudo) zero-fills every allocation and gives freed pages back at once by default: in the replay, a
     // memset under each allocation and madvise churn (docs/nvn/android-perf/PLAN.md, phase 2). NX_MALLOC_TUNE=0: as
@@ -684,6 +704,12 @@ extern "C" void android_main(android_app* app) {
     if (const char* e = getenv("NX_SHOW_WHEN_LOCKED"); e && e[0] == '1')
         flags |= AWINDOW_FLAG_SHOW_WHEN_LOCKED | AWINDOW_FLAG_TURN_SCREEN_ON;
     ANativeActivity_setWindowFlags(app->activity, flags, 0);
+    if (const char* e = getenv("NX_PERSIST"); e && e[0] == '1') {  // only with the persistent copies (nvn_persist.cpp)
+        struct sigaction sa{};
+        sa.sa_sigaction = on_fault;
+        sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+        for (int sg : {SIGSEGV, SIGBUS}) sigaction(sg, &sa, &g_previous_fault[sg]);
+    }
 
     struct sigaction sa{};
     sa.sa_sigaction = crash;
