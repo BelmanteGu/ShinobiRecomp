@@ -102,4 +102,23 @@
     <string name="opt_mute_sub">O jogo roda mudo.</string>
     <string name="opt_show_fps">Mostrar FPS</string>
     <string name="opt_show_fps_sub">Contador no canto superior esquerdo.</string>
+    <string name="nsp_menu">Importar o jogo (NSP + keys)</string>
+    <string name="nsp_title">Importar o jogo</string>
+    <string name="nsp_intro">Escolha os seus arquivos do jogo. Tudo é convertido aqui no celular; nada é enviado.</string>
+    <string name="nsp_base">Jogo base (.nsp, v0)</string>
+    <string name="nsp_update">Atualização (.nsp, v262144)</string>
+    <string name="nsp_prod">prod.keys</string>
+    <string name="nsp_titlekeys">title.keys</string>
+    <string name="nsp_none">não escolhido</string>
+    <string name="nsp_optional">opcional</string>
+    <string name="nsp_choose">Escolher</string>
+    <string name="nsp_note">SHINOBI: Art of Vengeance — jogo base 010046701B488000 (v0) e a atualização 010046701B488800 na versão v262144 (outra versão não funciona). Precisa de cerca de 8 GB livres.</string>
+    <string name="nsp_start">Importar</string>
+    <string name="nsp_importing">Importando o jogo…</string>
+    <string name="nsp_phase_scan">Lendo os arquivos</string>
+    <string name="nsp_phase_romfs">Extraindo os dados</string>
+    <string name="nsp_phase_shaders">Instalando os shaders</string>
+    <string name="nsp_err_folder">Não consegui criar a pasta %1$s</string>
+    <string name="nsp_err_open">Não consegui abrir o arquivo escolhido (%1$s)</string>
+    <string name="nsp_err_version">Esta não é a versão que o port usa. Escolha o jogo base v0 e a atualização v262144 (010046701B488800).</string>
 </resources>

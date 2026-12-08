@@ -8,3 +8,4 @@ runtime/src/kernel.cpp
 runtime/src/platform_android.cpp
 games/shinobi/video_libmovie.cpp
 runtime/src/nvn/nvn_frames.cpp
+android/importer/nximport.cpp

@@ -18,6 +18,12 @@ Newest first. Every entry links its print in `docs/media/`.
 - Native mode: room for 512 hooked functions (CastlevaniaRecomp 48d2919). `NX_SOUND_TRACE=1` logs the game's sound
   requests and Wwise's answers (`games/shinobi/sound_probe.cpp`).
 - The APK is no longer debuggable.
+- Import on the phone: one page in the launcher takes the base NSP (v0), the update NSP (v262144), `prod.keys` and
+  optionally `title.keys`; CastlevaniaRecomp's native importer (`android/importer`, `libnximport.so`) writes
+  `analysis/` and `extract/romfs/` (the update's BKTR patch applied), then the shaders the APK carries
+  (`assets/spirv.zip`, 1,866 files) are installed. Checked on the PC with the same code: every `analysis/*.bin` and all
+  693 RomFS files (7.00 GB, 220 s) identical to the data the port was built and tested with. `analysis/main.bin` is
+  checked against v262144's SHA-256, so another update is refused with a clear message.
 
 ## 2026-12-04 - Galaxy A32: gameplay in native ARM64 mode
 

@@ -321,6 +321,29 @@ public class LauncherActivity extends Activity {
             DsDialog.alert(this, getString(R.string.error_save, e.getMessage()));
             return;
         }
+        // This APK's shaders not in the game folder yet (an older import, the data .zip, an APK update): put them there
+        // first (a few seconds), then play.
+        if (NspImport.shadersMissing(this, new File(root))) {
+            importing = true;
+            screen.setBar(Notice.Variant.INFO, getString(R.string.nsp_phase_shaders), "", null);
+            final File dir = new File(root);
+            new Thread(() -> {
+                String err = null;
+                try {
+                    NspImport.installShaders(getAssets(), dir);
+                } catch (Exception e) {
+                    err = String.valueOf(e.getMessage());
+                }
+                final String error = err;
+                runOnUiThread(() -> {
+                    importing = false;
+                    refresh();
+                    if (error != null) DsDialog.alert(this, getString(R.string.import_failed, error));
+                    else startGame();
+                });
+            }, "shaders").start();
+            return;
+        }
         // Station-Z first: it asks the cloud before the game reads the save (without the app, a login or a plan it
         // comes straight back), then the game opens from onActivityResult.
         try {
@@ -381,10 +404,14 @@ public class LauncherActivity extends Activity {
         if (old == null || p[1].compareTo(old) < 0) dates.put(p[0], p[1]);  // ISO 8601 UTC: text order is time order
     }
 
-    /** "Arquivos do jogo": the data .zip is imported into the app (no permission needed), or a folder is picked. */
+    /**
+     * "Arquivos do jogo": the game imported from the player's NSPs and keys (one page, NspImport), the data .zip
+     * imported into the app (no permission needed), or a folder picked.
+     */
     private void filesMenu() {
         if (importing) return;
         DsDialog.with(this).icon("folder-open").title(getString(R.string.menu_files))
+                .button("download", getString(R.string.nsp_menu), this::importPage)
                 .button("archive", getString(R.string.import_zip), this::pickZip)
                 .button("folder-open", getString(R.string.choose_folder), this::pickFolder)
                 .button("x", getString(R.string.ds_close), null).show();
@@ -428,12 +455,98 @@ public class LauncherActivity extends Activity {
 
     private void pickFolder() { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER); }
 
+    // ---- Importing the game from the player's NSPs and keys (one page) ----
+
+    private static final int PICK_BASE = 0x5711, PICK_UPDATE = 0x5712, PICK_PROD = 0x5713, PICK_TITLE = 0x5714;
+    private final Uri[] nspUris = new Uri[4];        // base, update, prod.keys, title.keys (optional)
+    private final String[] nspNames = new String[4];
+    private DsDialog.Handle importDialog;
+
+    /** The page: the base game, the update v262144, prod.keys and (optional) title.keys, then Import. */
+    private void importPage() {
+        if (importing) return;
+        DsDialog.Builder d = DsDialog.with(this).icon("download").title(getString(R.string.nsp_title)).wide();
+        d.text(getString(R.string.nsp_intro));
+        int[] labels = {R.string.nsp_base, R.string.nsp_update, R.string.nsp_prod, R.string.nsp_titlekeys};
+        int[] codes = {PICK_BASE, PICK_UPDATE, PICK_PROD, PICK_TITLE};
+        for (int k = 0; k < 4; k++) {
+            final int code = codes[k];
+            String value = nspNames[k] != null ? nspNames[k] : getString(k == 3 ? R.string.nsp_optional : R.string.nsp_none);
+            d.rowAction(getString(labels[k]), value, nspUris[k] != null ? "check" : "file-text", getString(R.string.nsp_choose),
+                    () -> pickNspFile(code));
+        }
+        d.note(getString(R.string.nsp_note));
+        if (nspUris[0] != null && nspUris[1] != null && nspUris[2] != null)
+            d.button("download", getString(R.string.nsp_start), this::importNsp);
+        d.button("x", getString(R.string.ds_close), null);
+        importDialog = d.show();
+    }
+
+    private void pickNspFile(int code) {
+        if (importDialog != null) importDialog.dismiss();
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        startActivityForResult(i, code);
+    }
+
+    private String displayName(Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri,
+                new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) return c.getString(0);
+        } catch (RuntimeException ignored) {
+        }
+        return uri.getLastPathSegment();
+    }
+
+    private void importNsp() {
+        importing = true;
+        screen.setBar(Notice.Variant.INFO, getString(R.string.nsp_importing), "0%", null);
+        final Uri base = nspUris[0], update = nspUris[1], prod = nspUris[2], title = nspUris[3];
+        new Thread(() -> {
+            final long[] last = {0};
+            try {
+                File dest = NspImport.run(this, base, update, prod, title, (phase, done, total) -> {
+                    long now = System.currentTimeMillis();
+                    if (now - last[0] < 500) return;
+                    last[0] = now;
+                    String what = "romfs".equals(phase) ? getString(R.string.nsp_phase_romfs)
+                            : "shaders".equals(phase) ? getString(R.string.nsp_phase_shaders) : getString(R.string.nsp_phase_scan);
+                    final String text = total > 0 ? what + "  " + (done * 100 / total) + "%  (" + (done >> 20) + " / " + (total >> 20) + " MB)" : what;
+                    runOnUiThread(() -> screen.setBar(Notice.Variant.INFO, getString(R.string.nsp_importing), text, null));
+                });
+                runOnUiThread(() -> {
+                    root = dest.getPath();
+                    try { folder.save(root); } catch (java.io.IOException e) { DsDialog.alert(this, getString(R.string.error_save, e.getMessage())); }
+                    importing = false;
+                    java.util.Arrays.fill(nspUris, null);
+                    java.util.Arrays.fill(nspNames, null);
+                    refresh();
+                    say(getString(R.string.import_done));
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    importing = false;
+                    refresh();
+                    DsDialog.alert(this, getString(R.string.import_failed, String.valueOf(e.getMessage())));
+                });
+            }
+        }, "nsp-import").start();
+    }
+
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == REQ_CLOUD) {
             if (data != null && data.getBooleanExtra(br.com.stationz.cloud.StationCloudGate.EXTRA_RESTORED, false)) mergeAchievements();
             openGame();
+            return;
+        }
+        if (request >= PICK_BASE && request <= PICK_TITLE) {
+            int k = request - PICK_BASE;
+            if (result == RESULT_OK && data != null && data.getData() != null) {
+                nspUris[k] = data.getData();
+                nspNames[k] = displayName(data.getData());
+            }
+            importPage();
             return;
         }
         if (request == PICK_ZIP && result == RESULT_OK && data != null && data.getData() != null) {
