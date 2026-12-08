@@ -18,7 +18,19 @@ into `games/shinobi/AndroidManifest.xml`).
 - Images: Steam's public icons of app 2361770 (`https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/2361770/<hash>.jpg`);
   the two with no Steam icon use the game's Steam library art.
 - `tools/shinobi_achievements.py <steam page>` builds `private/shinobi/stationz/achievements.{json,tsv}` from the dump
-  and Steam's public achievements page; push `stationz/` to the phone's data folder.
+  and Steam's public achievements page; `--icons` downloads every image to `private/shinobi/stationz/icons/<id>.jpg`
+  (centre square, 256 px). `tools/build_apk.sh` packs both into the APK (`assets/stationz/`): the runtime reads the
+  list from the APK (`plat::read_apk_asset`), the data folder's copy is only the PC's.
+- Icons on the phone: the launcher (`AchievementIconCache`, when it opens) puts each one in
+  `Android/data/<package>/files/conquistas/icons/<id>.jpg`, copied from the APK (no network needed), downloaded only
+  when the APK has none; a file there is kept. `conquistas.json` names it as `imagem_local` (absolute path): the
+  library's `AchievementIcons` hands these files to the Station-Z app at each sync, and the in-game notice draws them.
+- In-game notice: `GameActivity` (a `NativeActivity` subclass, the manifest's game activity) adds a transparent window
+  that never takes focus or touches, with `AchievementToast` (the card of the SDK's `GUIA-VISUAL-CONQUISTAS.md`, the
+  same class as CastlevaniaRecomp's). It polls `nativeAchievementPoll` (`game_activity_jni.cpp`) every 150 ms; each
+  unlock queues `id \t title \t text \t image \t 1 for ALL_ACHIEVEMENTS`. Checked on the Galaxy A32 (2026-12-07).
+- Test without playing: `echo FIRST_ZONE_COMPLETE > <data folder>/stationz_test` (ids, space separated) unlocks as the
+  game would (date, json, notice) and the file is deleted. Undo with `: > <save>/stationz_conquistas.txt`.
 - `conquistas.json` goes to `Documents/Stationz/shinobi-art-of-vengeance/` (all-files access) and to
   `Android/data/<package>/files/conquistas/` (the manifest's `ACHIEVEMENTS_DIR` takes the first that exists).
 
@@ -29,4 +41,7 @@ into `games/shinobi/AndroidManifest.xml`).
   is copied there once.
 - Play opens `StationCloudGate` first; when it restored a cloud save, the launcher adds the achievements of the backup
   the library made (`StationCloud.lastBackup`) to the restored ones, the earliest date of each kept.
-- In the portal: package `io.github.belmantegu.shinobirecomp`, "Save na nuvem" on, the APK's signature.
+- In the portal: package `io.github.belmantegu.shinobirecomp`, "Save na nuvem" on, the APK's signature
+  (`keytool -printcert -jarfile <apk> | grep SHA256`; the build signs with the PC's `~/.android/debug.keystore`, so another
+  key means another fingerprint to register). Until then the library logs "jogo não liberado no Station-Z (pacote ou
+  assinatura)" and the game opens normally.

@@ -2,6 +2,23 @@
 
 Newest first. Every entry links its print in `docs/media/`.
 
+## 2026-12-07 - Release 0.1.0: Station-Z notices and icons, smooth cutscenes, new touch controls
+
+- Station-Z: the 31 icons ship in the APK and are copied to the phone when the launcher opens; `conquistas.json` names
+  them (`imagem_local`), so the app gets them with the save; the "achievement unlocked" card shows over the game
+  (`GameActivity` overlay, `AchievementToast`). Details: [STATIONZ.md](STATIONZ.md).
+- Cutscenes (Galaxy A32): the clips are VP8 1080p, decoded by the phone (`c2.mtk.vpx.decoder`); their sound is Wwise's
+  (music event + one voice line per subtitle), not the clip's. Under the 30 fps cap the video fell behind at the first
+  slow frame and Unity seeked ahead every 1-2 s (20+ seeks in 30 s, each restarting at a key frame). Now the cap is
+  lifted while a video decoder lives (`frame_cap_lift`, `nvn_queue.cpp`) and `VideoPlayer.Play` turns `skipOnDrop` off
+  first: the intro plays smoothly. The missing YCbCr shader `8f8cb0951070060d` (Unity's, the same as Castlevania's) was
+  added to the shader set.
+- Touch controls: translucent white discs with the letter drawn as a distance field (sharp at any resolution), no
+  word labels.
+- Native mode: room for 512 hooked functions (CastlevaniaRecomp 48d2919). `NX_SOUND_TRACE=1` logs the game's sound
+  requests and Wwise's answers (`games/shinobi/sound_probe.cpp`).
+- The APK is no longer debuggable.
+
 ## 2026-12-04 - Galaxy A32: gameplay in native ARM64 mode
 
 - Framework synced with CastlevaniaRecomp 865e51e (native ARM64 mode, A32 and Mali work); dump = base + update v262144,
