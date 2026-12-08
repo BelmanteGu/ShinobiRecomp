@@ -10,11 +10,11 @@
     <string name="menu_quit">Sair</string>
     <string name="version">Versão %1$s</string>
     <string name="state_ready">Jogo pronto</string>
-    <string name="state_missing">Jogo não encontrado</string>
+    <string name="state_missing">Jogo não importado</string>
     <string name="state_perm">Falta permissão</string>
     <string name="card_ready">%1$s</string>
     <string name="card_perm">Precisa de acesso a todos os arquivos para ler o jogo.</string>
-    <string name="card_missing">Escolha a pasta do jogo (a que tem analysis e extract).</string>
+    <string name="card_missing">Importe o jogo com os seus arquivos: jogo base v0, atualização v262144 e prod.keys.</string>
     <string name="play_locked">Precisa dos arquivos</string>
     <string name="allow_access">Permitir acesso</string>
     <string name="import_zip">Importar .zip dos dados</string>
@@ -114,6 +114,7 @@
     <string name="nsp_choose">Escolher</string>
     <string name="nsp_note">SHINOBI: Art of Vengeance — jogo base 010046701B488000 (v0) e a atualização 010046701B488800 na versão v262144 (outra versão não funciona). Precisa de cerca de 8 GB livres.</string>
     <string name="nsp_start">Importar</string>
+    <string name="nsp_missing">Falta escolher: %1$s</string>
     <string name="nsp_importing">Importando o jogo…</string>
     <string name="nsp_phase_scan">Lendo os arquivos</string>
     <string name="nsp_phase_romfs">Extraindo os dados</string>

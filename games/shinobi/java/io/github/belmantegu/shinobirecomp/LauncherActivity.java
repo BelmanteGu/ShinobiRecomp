@@ -7,7 +7,6 @@ import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
-import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.InputDevice;
@@ -46,7 +45,6 @@ import java.util.List;
  * <files>/data_root.txt (GameFolder) and the Options go to <folder>/config.txt (ConfigStore).
  */
 public class LauncherActivity extends Activity {
-    private static final int PICK_FOLDER = 1, PICK_ZIP = 2;
     private volatile boolean importing;
 
     private HomeUi ui;
@@ -266,8 +264,8 @@ public class LauncherActivity extends Activity {
     // ---- State of the game files ----
 
     private void refresh() {
-        // Data imported from the .zip sits in the app's own folder: no all-files access needed.
-        permitted = Environment.isExternalStorageManager() || (root != null && root.startsWith(getFilesDir().getPath()));
+        // The imported game sits in the app's own folder: no all-files access needed (nor before an import).
+        permitted = Environment.isExternalStorageManager() || root == null || root.startsWith(getFilesDir().getPath());
         if (importing) return;
         config.setFolder(permitted ? root : null);
         screen.setLocked(0, permitted && root != null ? null : getString(R.string.play_locked));
@@ -276,7 +274,7 @@ public class LauncherActivity extends Activity {
                     "shield-check", getString(R.string.allow_access));
         } else if (root == null) {
             screen.setCard("folder-search", Notice.Variant.WARN, getString(R.string.state_missing), getString(R.string.card_missing),
-                    "folder-open", getString(R.string.choose_folder));
+                    "download", getString(R.string.nsp_menu));
         } else {
             screen.setBar(Notice.Variant.OK, getString(R.string.state_ready), root, null);
         }
@@ -306,7 +304,6 @@ public class LauncherActivity extends Activity {
                 say(getString(R.string.copied));
             });
         }
-        d.button("folder-open", getString(R.string.choose_folder), this::pickFolder);
         d.button("x", getString(R.string.ds_close), null).show();
     }
 
@@ -404,56 +401,10 @@ public class LauncherActivity extends Activity {
         if (old == null || p[1].compareTo(old) < 0) dates.put(p[0], p[1]);  // ISO 8601 UTC: text order is time order
     }
 
-    /**
-     * "Arquivos do jogo": the game imported from the player's NSPs and keys (one page, NspImport), the data .zip
-     * imported into the app (no permission needed), or a folder picked.
-     */
+    /** "Arquivos do jogo": the game is imported from the player's NSPs and keys (one page, NspImport). */
     private void filesMenu() {
-        if (importing) return;
-        DsDialog.with(this).icon("folder-open").title(getString(R.string.menu_files))
-                .button("download", getString(R.string.nsp_menu), this::importPage)
-                .button("archive", getString(R.string.import_zip), this::pickZip)
-                .button("folder-open", getString(R.string.choose_folder), this::pickFolder)
-                .button("x", getString(R.string.ds_close), null).show();
+        importPage();
     }
-
-    private void pickZip() {
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
-        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"application/zip", "application/x-zip-compressed", "application/octet-stream"});
-        startActivityForResult(i, PICK_ZIP);
-    }
-
-    private void importZip(Uri uri) {
-        importing = true;
-        screen.setBar(Notice.Variant.INFO, getString(R.string.importing), "0%", null);
-        new Thread(() -> {
-            final long[] last = {0};
-            try {
-                File dest = ZipImport.run(this, uri, (done, total) -> {
-                    long now = System.currentTimeMillis();
-                    if (now - last[0] < 500) return;
-                    last[0] = now;
-                    final String text = total > 0 ? (done * 100 / total) + "%  (" + (done >> 20) + " / " + (total >> 20) + " MB)" : (done >> 20) + " MB";
-                    runOnUiThread(() -> screen.setBar(Notice.Variant.INFO, getString(R.string.importing), text, null));
-                });
-                runOnUiThread(() -> {
-                    root = dest.getPath();
-                    try { folder.save(root); } catch (java.io.IOException e) { DsDialog.alert(this, getString(R.string.error_save, e.getMessage())); }
-                    importing = false;
-                    refresh();
-                    say(getString(R.string.import_done));
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    importing = false;
-                    refresh();
-                    DsDialog.alert(this, getString(R.string.import_failed, String.valueOf(e.getMessage())));
-                });
-            }
-        }, "zip-import").start();
-    }
-
-    private void pickFolder() { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER); }
 
     // ---- Importing the game from the player's NSPs and keys (one page) ----
 
@@ -462,22 +413,30 @@ public class LauncherActivity extends Activity {
     private final String[] nspNames = new String[4];
     private DsDialog.Handle importDialog;
 
-    /** The page: the base game, the update v262144, prod.keys and (optional) title.keys, then Import. */
+    /** The page: the base game, the update v262144 and prod.keys, then Import (always shown: it says what is missing). */
     private void importPage() {
         if (importing) return;
         DsDialog.Builder d = DsDialog.with(this).icon("download").title(getString(R.string.nsp_title)).wide();
         d.text(getString(R.string.nsp_intro));
-        int[] labels = {R.string.nsp_base, R.string.nsp_update, R.string.nsp_prod, R.string.nsp_titlekeys};
-        int[] codes = {PICK_BASE, PICK_UPDATE, PICK_PROD, PICK_TITLE};
-        for (int k = 0; k < 4; k++) {
+        int[] labels = {R.string.nsp_base, R.string.nsp_update, R.string.nsp_prod};
+        int[] codes = {PICK_BASE, PICK_UPDATE, PICK_PROD};
+        for (int k = 0; k < labels.length; k++) {
             final int code = codes[k];
-            String value = nspNames[k] != null ? nspNames[k] : getString(k == 3 ? R.string.nsp_optional : R.string.nsp_none);
+            String value = nspNames[k] != null ? nspNames[k] : getString(R.string.nsp_none);
             d.rowAction(getString(labels[k]), value, nspUris[k] != null ? "check" : "file-text", getString(R.string.nsp_choose),
                     () -> pickNspFile(code));
         }
         d.note(getString(R.string.nsp_note));
-        if (nspUris[0] != null && nspUris[1] != null && nspUris[2] != null)
-            d.button("download", getString(R.string.nsp_start), this::importNsp);
+        d.button("download", getString(R.string.nsp_start), () -> {
+            if (nspUris[0] != null && nspUris[1] != null && nspUris[2] != null) {
+                importNsp();
+                return;
+            }
+            StringBuilder missing = new StringBuilder();
+            for (int k = 0; k < labels.length; k++)
+                if (nspUris[k] == null) missing.append(missing.length() > 0 ? ", " : "").append(getString(labels[k]));
+            DsDialog.alert(this, getString(R.string.nsp_missing, missing.toString()), "", this::importPage);
+        });
         d.button("x", getString(R.string.ds_close), null);
         importDialog = d.show();
     }
@@ -549,23 +508,5 @@ public class LauncherActivity extends Activity {
             importPage();
             return;
         }
-        if (request == PICK_ZIP && result == RESULT_OK && data != null && data.getData() != null) {
-            importZip(data.getData());
-            return;
-        }
-        if (request != PICK_FOLDER || result != RESULT_OK || data == null || data.getData() == null) return;
-        File picked = GameFolder.fromTreeId(DocumentsContract.getTreeDocumentId(data.getData()));
-        File r = GameFolder.resolve(picked);
-        if (r == null) {
-            DsDialog.alert(this, getString(R.string.error_folder, picked.getPath()));
-            return;
-        }
-        root = r.getPath();
-        try {
-            folder.save(root);
-        } catch (java.io.IOException e) {
-            DsDialog.alert(this, getString(R.string.error_save, e.getMessage()));
-        }
-        refresh();
     }
 }
