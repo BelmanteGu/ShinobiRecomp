@@ -16,7 +16,10 @@ namespace nx::plat {
 // The APK's own defaults (assets/variant.txt, NX_KEY=value lines): what a build variant turns on (the "unlocked" APK:
 // NX_TARGET_FPS=120) whatever config.txt an earlier install left; config.txt still wins for a key it sets (setenv without
 // overwrite, after config.txt was read). Missing in other games' APKs.
+static AAssetManager* g_assets = nullptr;  // kept for read_apk_asset
+
 void apply_apk_variant(AAssetManager* assets) {
+    g_assets = assets;
     AAsset* a = AAssetManager_open(assets, "variant.txt", AASSET_MODE_BUFFER);
     if (!a) return;
     std::string text(static_cast<const char*>(AAsset_getBuffer(a)), size_t(AAsset_getLength(a)));
@@ -49,6 +52,14 @@ void copy_apk_asset_if_missing(AAssetManager* assets, const char* name, const st
         nx::log("platform: %s from the APK (%lld bytes)", name, (long long)AAsset_getLength(a));
     }
     AAsset_close(a);
+}
+
+bool read_apk_asset(const char* name, std::string& out) {
+    AAsset* a = g_assets ? AAssetManager_open(g_assets, name, AASSET_MODE_BUFFER) : nullptr;
+    if (!a) return false;
+    out.assign(static_cast<const char*>(AAsset_getBuffer(a)), size_t(AAsset_getLength(a)));
+    AAsset_close(a);
+    return true;
 }
 
 }  // namespace nx::plat

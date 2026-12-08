@@ -27,8 +27,18 @@ rm -rf "$out" && mkdir -p "$out/lib/arm64-v8a"
 jar="$sdk/platforms/android-35/android.jar"
 rm -rf "$out/java" "$out/gen" "$out/res.zip" && mkdir -p "$out/java" "$out/gen"
 "$bt/aapt2" compile --dir games/shinobi/res -o "$out/res.zip"
+# Station-Z's achievements list and icons (tools/shinobi_achievements.py -> private/shinobi/stationz): game text and
+# Steam art, so they live in private/ and only enter the APK (achievements.cpp reads the list from it; the launcher copies
+# the icons to the phone, AchievementIconCache).
+rm -rf "$out/assets" && cp -r games/shinobi/assets "$out/assets"
+if [ -f private/shinobi/stationz/achievements.tsv ]; then
+    mkdir -p "$out/assets/stationz" && cp private/shinobi/stationz/achievements.tsv "$out/assets/stationz/"
+    [ -d private/shinobi/stationz/icons ] && cp -r private/shinobi/stationz/icons "$out/assets/stationz/"
+else
+    echo "WARNING: no private/shinobi/stationz/achievements.tsv: no achievements (tools/shinobi_achievements.py)"
+fi
 "$bt/aapt2" link -o "$out/base.apk" -I "$jar" --manifest games/shinobi/AndroidManifest.xml --java "$out/gen" \
-    -A games/shinobi/assets "$out/res.zip"
+    -A "$out/assets" "$out/res.zip"
 javac -nowarn -source 11 -target 11 -cp "$jar" -d "$out/java" $(find games/shinobi/java "$out/gen" -name '*.java') 2>&1 | grep -v "^Note\|warning" || true
 "$bt/d8" --release --min-api 30 --lib "$jar" --output "$out" $(find "$out/java" -name '*.class')
 (cd "$out" && zip -q -9 base.apk lib/arm64-v8a/libshinobi.so classes.dex)

@@ -6,12 +6,22 @@
 // again in the phone's language (English, Spanish or Brazilian Portuguese).
 //
 // RuntimeAchievementData: +0x10 AchievementBankData*, whose +0x10 is the Steam api name (System.String: length at
-// +0x10, UTF-16 at +0x14), e.g. FIRST_ZONE_COMPLETE. The list's texts and icons come from
-// <data folder>/stationz/achievements.tsv (tools/shinobi_achievements.py, from the game's own string tables).
+// +0x10, UTF-16 at +0x14), e.g. FIRST_ZONE_COMPLETE. The list's texts and icons come from assets/stationz/achievements.tsv
+// of the APK (tools/shinobi_achievements.py, from the game's own string tables; on the PC <data folder>/stationz/).
 // ALL_ACHIEVEMENTS ("unlocked all trophies") is unlocked here once every other one is.
+//
+// Icons: each entry also names its local copy, "imagem_local": <app files>/conquistas/icons/<id>.jpg (the launcher puts
+// them there from the APK, AchievementIconCache.java): the Station-Z library hands those files to the app with the save.
+// Each new unlock is queued for the in-game notice (GameActivity polls shinobi_achievement_poll, AchievementToast.java):
+// "id \t title \t text \t image \t 1 when it is the all-achievements one", image being the local file when present.
+//
+// Test without playing: a file <data folder>/stationz_test with achievement ids ("FIRST_ZONE_COMPLETE DASH_UNLOCKED")
+// goes through unlock() as the game's call does (date recorded, conquistas.json written, notice shown), then is deleted.
+// Undo a test by removing its lines from <save>/stationz_conquistas.txt.
 #include <sys/stat.h>
 
 #include <chrono>
+#include <deque>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -45,6 +55,24 @@ struct Entry {
 std::mutex g_lock;
 std::vector<Entry> g_list;                   // in the phone's language, table order
 std::map<std::string, std::string> g_dates;  // id -> ISO 8601 date of the unlock
+std::deque<std::string> g_notices;           // for the in-game notice (shinobi_achievement_poll)
+
+std::string icon_path(const std::string& id) {
+    const std::string own = plat::app_files_dir();
+    return own.empty() ? std::string() : own + "/conquistas/icons/" + id + ".jpg";
+}
+
+bool file_exists(const std::string& p) {
+    struct stat st{};
+    return !p.empty() && stat(p.c_str(), &st) == 0 && st.st_size > 0;
+}
+
+void notice(const Entry& e, bool all) {  // under g_lock
+    const std::string local = icon_path(e.id);
+    g_notices.push_back(e.id + "\t" + e.title + "\t" + e.text + "\t" + (file_exists(local) ? local : e.image) + "\t" +
+                        (all ? "1" : "0"));
+    while (g_notices.size() > 32) g_notices.pop_front();
+}
 
 std::string language() {
     char v[128] = {};  // PROP_VALUE_MAX is 92
@@ -82,7 +110,17 @@ std::string json_string(const std::string& s) {
 
 void load() {
     std::string lang = language();
-    std::ifstream tsv(plat::data_root() + "/stationz/achievements.tsv");
+    std::string text;
+#if defined(__ANDROID__)
+    if (!plat::read_apk_asset("stationz/achievements.tsv", text))
+#endif
+    {
+        std::ifstream f(plat::data_root() + "/stationz/achievements.tsv");
+        std::stringstream b;
+        b << f.rdbuf();
+        text = b.str();
+    }
+    std::stringstream tsv(text);
     for (std::string line; std::getline(tsv, line);) {
         std::vector<std::string> f;
         std::stringstream ss(line);
@@ -118,7 +156,9 @@ void publish() {
         const Entry& e = g_list[k];
         auto d = g_dates.find(e.id);
         j += "    {\"id\": " + json_string(e.id) + ", \"titulo\": " + json_string(e.title) + ", \"texto\": " +
-             json_string(e.text) + ", \"imagem\": " + json_string(e.image) + ", \"desbloqueada_em\": " +
+             json_string(e.text) + ", \"imagem\": " + json_string(e.image) +
+             (icon_path(e.id).empty() ? std::string() : ", \"imagem_local\": " + json_string(icon_path(e.id))) +
+             ", \"desbloqueada_em\": " +
              (d == g_dates.end() ? std::string("null") : json_string(d->second)) + "}" +
              (k + 1 < g_list.size() ? ",\n" : "\n");
     }
@@ -134,10 +174,20 @@ void unlock(const std::string& id) {
     if (g_dates.count(id)) return;
     g_dates[id] = now_iso();
     log("achievements: %s unlocked", id.c_str());
+    const Entry* entry = nullptr;
+    const Entry* platinum = nullptr;
+    for (const Entry& e : g_list) {
+        if (e.id == id) entry = &e;
+        if (e.id == kAll) platinum = &e;
+    }
+    if (entry) notice(*entry, id == kAll);
     // Every other achievement of the list unlocked: the all-trophies one too.
     bool all = !g_list.empty();
     for (const Entry& e : g_list) all = all && (e.id == kAll || g_dates.count(e.id));
-    if (all && !g_dates.count(kAll)) g_dates[kAll] = g_dates[id];
+    if (all && !g_dates.count(kAll)) {
+        g_dates[kAll] = g_dates[id];
+        if (platinum) notice(*platinum, true);
+    }
     publish();
 }
 
@@ -161,7 +211,36 @@ void api_unlock(CPU& c) {
     c.x[0] = 1;  // what the Switch build answers: unlocked
 }
 
+// <data folder>/stationz_test: ids unlocked as if the game had (see the top), checked once a second by the poll.
+void test_file() {
+    static int64_t next = 0;
+    int64_t now = int64_t(std::chrono::steady_clock::now().time_since_epoch() / std::chrono::milliseconds(1));
+    if (now < next) return;
+    next = now + 1000;
+    const std::string path = plat::data_root() + "/stationz_test";
+    std::ifstream f(path);
+    if (!f) return;
+    std::vector<std::string> ids;
+    for (std::string id; f >> id;) ids.push_back(id);
+    f.close();
+    std::remove(path.c_str());
+    for (const std::string& id : ids) {
+        log("achievements: test unlock %s", id.c_str());
+        unlock(id);
+    }
+}
+
 }  // namespace
+
+// GameActivity (games/shinobi/game_activity_jni.cpp): the next notice to show, or "".
+std::string shinobi_achievement_poll() {
+    test_file();
+    std::lock_guard lk(g_lock);
+    if (g_notices.empty()) return {};
+    std::string n = g_notices.front();
+    g_notices.pop_front();
+    return n;
+}
 
 // From game::after_init: the table entry exists by then (native mode turns it into a branch at the entry).
 void shinobi_achievements_install() {

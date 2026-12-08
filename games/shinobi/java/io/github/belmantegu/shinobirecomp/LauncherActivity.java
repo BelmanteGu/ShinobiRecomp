@@ -41,7 +41,7 @@ import java.util.List;
 /**
  * The home screen in the family's design system (the split layout, like Ultra Street Fighter IV and Diablo III):
  * logo and the state of the game files on the left, Play / Options / Game files / Quit on the right, over
- * the key art. Play starts android.app.NativeActivity (libshinobi.so). Without the all-files permission it asks for
+ * the key art. Play starts GameActivity (a NativeActivity: libshinobi.so). Without the all-files permission it asks for
  * it; without the data it asks for the folder (ACTION_OPEN_DOCUMENT_TREE). The chosen folder is saved to
  * <files>/data_root.txt (GameFolder) and the Options go to <folder>/config.txt (ConfigStore).
  */
@@ -71,6 +71,8 @@ public class LauncherActivity extends Activity {
         ui = new HomeUi(this);
         folder = new GameFolder(this);
         root = folder.load();
+        // The achievements' icons in place for Station-Z and the in-game notice (from the APK, else the network).
+        AchievementIconCache.prefetch(getAssets(), getExternalFilesDir(null));
 
         FrameLayout base = new FrameLayout(this);
         base.setBackgroundColor(ui.theme.bg);
@@ -330,7 +332,7 @@ public class LauncherActivity extends Activity {
 
     private void openGame() {
         Intent i = new Intent();
-        i.setClassName(this, "android.app.NativeActivity");
+        i.setClass(this, GameActivity.class);
         startActivity(i);
         finish();
     }

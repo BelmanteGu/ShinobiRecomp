@@ -15,8 +15,11 @@ The bank's DASH_UNLOCKED has no Steam entry and no text in the game: its texts f
 unlocks it once every other one is (games/shinobi/achievements.cpp).
 
   private/venv_unity/bin/python tools/shinobi_achievements.py <steam.html> [out.json]
+  private/venv_unity/bin/python tools/shinobi_achievements.py --icons [out.json]
 Default out: private/shinobi/stationz/achievements.json, and achievements.tsv next to it (what the runtime reads:
-id, language, title, text, image URL, one line each). Push the folder to <data folder>/stationz/ on the phone.
+id, language, title, text, image URL, one line each). tools/build_apk.sh packs the .tsv into the APK.
+--icons: every achievement's image downloaded to icons/<id>.jpg next to the list (the centre square, 256 px, JPEG):
+the APK carries them and the launcher copies them to the phone (AchievementIconCache), for Station-Z and the notice.
 """
 import glob
 import json
@@ -78,7 +81,34 @@ def bank():
     raise SystemExit("AchievementBank not found")
 
 
+def icons(out_path):
+    import io
+    import urllib.request
+    from PIL import Image
+    data = json.load(open(out_path, encoding="utf-8"))
+    folder = os.path.join(os.path.dirname(out_path), "icons")
+    os.makedirs(folder, exist_ok=True)
+    fetched = {}
+    for e in data["conquistas"]:
+        dst = os.path.join(folder, e["id"] + ".jpg")
+        if os.path.isfile(dst):
+            continue
+        url = e["imagem"]
+        if url not in fetched:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            fetched[url] = urllib.request.urlopen(req, timeout=30).read()
+        im = Image.open(io.BytesIO(fetched[url])).convert("RGB")
+        side = min(im.size)
+        left, top = (im.width - side) // 2, (im.height - side) // 2
+        im = im.crop((left, top, left + side, top + side)).resize((256, 256), Image.LANCZOS)
+        im.save(dst, "JPEG", quality=90)
+    n = len(os.listdir(folder))
+    print("%d icons in %s (%d KB)" % (n, folder, sum(os.path.getsize(os.path.join(folder, f)) for f in os.listdir(folder)) // 1024))
+
+
 def main():
+    if sys.argv[1] == "--icons":
+        return icons(sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "private/shinobi/stationz/achievements.json"))
     steam = steam_list(sys.argv[1])
     out_path = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "private/shinobi/stationz/achievements.json")
     tables, shared = unity_tables()

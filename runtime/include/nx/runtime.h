@@ -90,6 +90,8 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
 uint64_t find_symbol(const char* name);  // 0 when not found
 const LoadedModule* module_at(uint64_t addr);
 std::string save_root();  // hle_fs.cpp: the folder the game's save: mount lives in
+// nvn_queue.cpp: NX_FPS_CAP / NX_PACE_MS step aside while on() calls outnumber off() ones (a cutscene video plays).
+void frame_cap_lift(bool on);
 std::string describe(uint64_t addr);  // "sdk+0x1234 (symbol+0x10)"
 
 // ---- native mode (runtime/src/native_arm64.cpp; Android arm64 only, off unless NX_NATIVE=1 / native=1) -------------

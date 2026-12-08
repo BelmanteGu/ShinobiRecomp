@@ -70,7 +70,7 @@ struct OrigEnt {
     bool tail = false;
     std::atomic<uint64_t> tramp{0};  // native_sync_hooks: the moved first instruction + a branch back
 };
-constexpr int kOrigN = 16;
+constexpr int kOrigN = 512;  // hooks with an original to call (the probes, NX_TRACE_FILE up to 256); 16 was outgrown 2026-12-04
 OrigEnt g_orig[kOrigN];
 std::atomic<int> g_orig_n{0};
 

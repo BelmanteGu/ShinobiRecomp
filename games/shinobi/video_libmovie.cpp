@@ -375,6 +375,7 @@ struct DecoderHost {
     std::mutex m;
     int type = 0, outfmt = 0;
     uint64_t events[4] = {};
+    bool cap_lifted = false;  // frame_cap_lift(true) was called for this decoder (a video one, configured)
     bool opened = false, video = false, started = false, eos_in = false, eos_out = false, format_sent = false,
          format_due = false;
     int width = 0, height = 0, channels = 0, rate = 0;
@@ -1460,6 +1461,7 @@ void dec_configure(CPU& c) {  // Configure(MediaData*)
         return;
     }
     d->opened = true;
+    if (d->video && !d->cap_lifted) d->cap_lifted = true, frame_cap_lift(true);  // nvn_queue.cpp: no 30 fps cap meanwhile
     int n_in = 4, n_out = d->video ? int(std::clamp<size_t>(env_int("NX_VIDEO_OUT_SLOTS", 12), 2, 64)) : 16;
     d->in_cap = d->video ? std::max<uint64_t>(2u << 20, uint64_t(d->width) * d->height) : 0x10000;
     d->out_cap = d->video ? uint64_t(d->width) * d->height * 3 / 2 + 0x1000 : 0x10000;
@@ -1758,6 +1760,7 @@ void dec_dtor(CPU& c) {
             for (uint64_t a : d->out) pool_put(a, d->out_cap);
             log("video: Decoder %llx destroyed after %llu frames", (unsigned long long)c.x[0],
                 (unsigned long long)d->frames);
+            if (d->cap_lifted) d->cap_lifted = false, frame_cap_lift(false);
         }
         delete d;
     }
@@ -1929,3 +1932,37 @@ NX_HLE("_ZNK5movie9MediaData9FindInt32EPKcPi", nx::md_find_i32);
 NX_HLE("_ZNK5movie9MediaData9FindInt64EPKcPl", nx::md_find_i64);
 NX_HLE("_ZNK5movie9MediaData10FindStringEPKcPS2_", nx::md_find_str);
 NX_HLE("_ZNK5movie9MediaData8FindRectEPKcPiS3_S3_S3_", nx::md_find_rect);
+
+namespace nx {
+namespace {
+
+// VideoPlayer.Play (v262144): skipOnDrop off first. The game's players have m_SkipOnDrop = 1 with a free-running clock:
+// a frame presented late makes Unity seek ahead to the clock, and every seek restarts the VP8 decode at a key frame
+// (more delay, the next seek). The cutscenes' sound is Wwise's, not the clip's, so holding a frame costs nothing heard.
+constexpr uint64_t kVideoPlay = 0x3EBC830, kSetSkipOnDrop = 0x3EBCF60;
+Fn g_play_orig = nullptr;
+uint64_t g_main_base = 0;
+
+void video_play(CPU& c) {
+    if (c.x[0]) gcall(c, g_main_base + kSetSkipOnDrop, c.x[0], 0, 0);
+    g_play_orig(c);
+}
+
+}  // namespace
+
+// From game::after_init (the function table exists). NX_VIDEO_SKIP_ON_DROP=1: the game's own setting.
+void shinobi_video_hooks_install() {
+    if (!shinobi_video_enabled() || (std::getenv("NX_VIDEO_SKIP_ON_DROP") && std::getenv("NX_VIDEO_SKIP_ON_DROP")[0] == '1'))
+        return;
+    const LoadedModule* m = module_at(find_symbol("nnMain"));
+    if (!m || !m->table || !m->table[kVideoPlay / 4] || (ld<uint32_t>(m->base + kVideoPlay) & 0x1F000000u) == 0x10000000u) {
+        log("video: VideoPlayer.Play not hooked (skipOnDrop stays the game's)");
+        return;
+    }
+    g_main_base = m->base;
+    g_play_orig = hook_original(m, kVideoPlay);
+    m->table[kVideoPlay / 4] = video_play;
+    log("video: VideoPlayer.Play wrapped: skipOnDrop off for every clip");
+}
+
+}  // namespace nx

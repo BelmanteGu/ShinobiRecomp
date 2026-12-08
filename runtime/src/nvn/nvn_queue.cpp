@@ -398,6 +398,13 @@ void WindowSetPresentInterval(CPU& c) {
 // NX_TARGET_FPS=<hz> (Castlevania, hle_vi.cpp): one interval is 1/<hz> instead of 1/60 s and the game's interval 2 is
 // clamped to 1, so presents come at up to <hz> (docs/castlevania/studies/fps-unlock-1510.md). NX_FPS_CAP still caps
 // below it (e.g. NX_TARGET_FPS=120 NX_FPS_CAP=90).
+// frame_cap_lift (nx/runtime.h): while a cutscene video plays, NX_FPS_CAP / NX_PACE_MS step aside. A video at 30 fps
+// under a 30 fps cap falls behind its clock at the first slow frame, and Unity's VideoPlayer (skipOnDrop) then seeks
+// ahead, which restarts the decode at a key frame: the clip stuttered every 1-2 s on the Galaxy A32 (Shinobi).
+std::atomic<int> g_cap_lift{0};
+
+bool frame_cap_lifted() { return g_cap_lift.load(std::memory_order_relaxed) > 0; }
+
 uint64_t fixed_pace_ns() {
     static const uint64_t ns = [] {
         double ms = 0;
@@ -413,7 +420,8 @@ uint64_t fixed_pace_ns() {
 void pace_present(int interval) {
     static const bool off = std::getenv("NX_NO_FRAME_LIMIT") != nullptr;
     static uint64_t next = 0;
-    if (off || (interval <= 0 && !fixed_pace_ns())) return;
+    const uint64_t fixed = frame_cap_lifted() ? 0 : fixed_pace_ns();
+    if (off || (interval <= 0 && !fixed)) return;
     uint64_t now = plat::monotonic_ns();
     if (next > now) plat::sleep_ns(next - now), now = plat::monotonic_ns();
     static uint64_t presents = 0, at2 = 0;  // how often the game asks for 30 fps (interval 2), per 600 presents
@@ -421,7 +429,7 @@ void pace_present(int interval) {
     if (++presents % 600 == 0)
         log("nvn: %llu of the last 600 presents at interval >= 2", (unsigned long long)at2), at2 = 0, log_wait_sites();
     if (interval > 1 && target_fps() > 0) interval = 1;  // the game's 30 fps request (vSyncCount 2): <hz> instead
-    uint64_t period = std::max<uint64_t>(uint64_t(std::max(interval, 0)) * display_period_ns(), fixed_pace_ns());
+    uint64_t period = std::max<uint64_t>(uint64_t(std::max(interval, 0)) * display_period_ns(), fixed);
     next = (next > now || now - next < period ? next : now) + period;
 }
 
@@ -517,3 +525,11 @@ bool is_window_texture(uint64_t texture) {
 }
 
 }  // namespace nx::nvn
+
+namespace nx {
+void frame_cap_lift(bool on) {
+    int n = nvn::g_cap_lift.fetch_add(on ? 1 : -1) + (on ? 1 : -1);
+    if (n < 0) nvn::g_cap_lift.store(0);
+    log("nvn: frame cap %s (video %s)", n > 0 ? "lifted" : "back", on ? "started" : "ended");
+}
+}  // namespace nx

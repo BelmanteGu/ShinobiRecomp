@@ -133,6 +133,8 @@ int vulkan_create_surface(void* instance, void* native_window, uint64_t* surface
 // platform_android_assets.cpp: what the APK carries (assets/variant.txt defaults, files copied to the data folder).
 void apply_apk_variant(AAssetManager* assets);
 void copy_apk_asset_if_missing(AAssetManager* assets, const char* name, const std::string& dst);
+// assets/<name> of the APK (the asset manager is kept by apply_apk_variant); false when there is none.
+bool read_apk_asset(const char* name, std::string& out);
 #endif
 
 }  // namespace nx::plat
