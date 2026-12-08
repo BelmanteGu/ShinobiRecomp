@@ -39,6 +39,10 @@ struct CommandBuffer : Object {
     uint64_t command_memory = 0;                  // the memory added last: its GPU address (see AddCommandMemory)
     uint64_t command_pool = 0;                    // its NVNmemoryPool*
     uint64_t command_virt = 0;                    // usage without the clamp: the region key (see virtual_usage)
+    // What the last recording held: engines record into the same command buffer every frame with similar content, so the
+    // next one reserves that much instead of growing by doubling (each doubling copied every 144-byte command: memmove was
+    // ~2.7% of the render thread's profile, record() 1.3% + the blob arena 0.6% + the rest of nx::nvn).
+    size_t hint_cmds = 0, hint_blob_bytes = 0, hint_blobs = 0;
 };
 
 constexpr uint64_t kCommandBytes = 16, kControlBytes = 4;  // per recorded command
@@ -165,6 +169,10 @@ void CommandBufferBeginRecording(CPU& c) {
     if (auto* cb = get<CommandBuffer>(c.x[0])) {
         std::lock_guard lk(cb->lock);
         cb->recording = std::make_shared<CmdList>();
+        CmdList& r = *cb->recording;
+        r.cmds.reserve(cb->hint_cmds + cb->hint_cmds / 8 + 16);
+        r.blobs.bytes.reserve(cb->hint_blob_bytes + cb->hint_blob_bytes / 8);
+        r.blobs.ends.reserve(cb->hint_blobs + cb->hint_blobs / 8);
     }
 }
 
@@ -234,6 +242,9 @@ void CommandBufferEndRecording(CPU& c) {  // NVNcommandHandle
             end = std::max(cb->command_memory + cb->command_base, start + 1);
         }
         cb->control_base = used(cb->control_size, cb->control_base, n, kControlBytes);
+        cb->hint_cmds = cb->recording->cmds.size();
+        cb->hint_blob_bytes = cb->recording->blobs.bytes.size();
+        cb->hint_blobs = cb->recording->blobs.ends.size();
         list.swap(cb->recording);
     }
     list->epoch = current_epoch();
@@ -406,8 +417,7 @@ void record(uint64_t guest, Cmd cmd, const void* blob, size_t size) {
     std::lock_guard lk(cb->lock);
     if (blob) {
         cmd.blob = uint32_t(cb->recording->blobs.size());
-        auto* p = static_cast<const uint8_t*>(blob);
-        cb->recording->blobs.emplace_back(p, p + size);
+        cb->recording->blobs.add(blob, size);
     }
     cb->recording->cmds.push_back(cmd);
 }

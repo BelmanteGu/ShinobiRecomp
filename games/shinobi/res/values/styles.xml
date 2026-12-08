@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The window itself is the theme's ground (GameTheme.shinobi().bg), never the system's white or grey. -->
+    <style name="AppTheme" parent="android:Theme.DeviceDefault.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">#FF0B0809</item>
+        <item name="android:statusBarColor">#FF0B0809</item>
+        <item name="android:navigationBarColor">#FF0B0809</item>
+        <item name="android:windowSplashScreenBackground">#FF0B0809</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>

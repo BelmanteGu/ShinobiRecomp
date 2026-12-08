@@ -19,6 +19,7 @@
 #include <nx/runtime.h>
 
 #include "platform.h"
+#include "phase.h"
 #include "vk_bridge.h"
 #endif
 
@@ -220,6 +221,9 @@ bool read_whole(const std::string& path, std::string& out) {
     return ok;
 }
 
+struct Cache;
+void load_results_once(Cache& k, const std::string& dir);
+
 struct Cache {
     std::mutex lock;
     std::unordered_map<std::string, std::unique_ptr<ShaderInfo>> by_hash;  // null: no usable .spv (logged once)
@@ -232,6 +236,17 @@ Cache& cache() {
     return c;
 }
 
+// results.tsv (the storage-buffer info the harness wrote), read on the first shader that needs it. Under the cache lock.
+void load_results_once(Cache& k, const std::string& dir) {
+    if (k.resources_loaded) return;
+    k.resources_loaded = true;
+    std::string text;
+    if (read_whole(dir + "results.tsv", text))
+        log("nvn: %zu shader records from %sresults.tsv", parse_results_tsv(text, k.resources), dir.c_str());
+    else
+        log("nvn: no %sresults.tsv: storage buffers of translated shaders cannot be bound", dir.c_str());
+}
+
 }  // namespace
 
 const ShaderInfo* shader_by_hash(const std::string& hash) {
@@ -239,6 +254,42 @@ const ShaderInfo* shader_by_hash(const std::string& hash) {
     std::lock_guard lk(k.lock);
     auto it = k.by_hash.find(hash);
     return it == k.by_hash.end() ? nullptr : it->second.get();
+}
+
+const ShaderInfo* shader_prebuild(const std::string& hash) {
+    Cache& k = cache();
+    std::string dir = plat::data_root() + "/spirv/", record;
+    bool has_record = false;
+    {
+        std::lock_guard lk(k.lock);
+        if (auto it = k.by_hash.find(hash); it != k.by_hash.end()) return it->second.get();  // loaded, or a miss shader_for logged
+        load_results_once(k, dir);
+        if (auto res = k.resources.find(hash); res != k.resources.end()) record = res->second, has_record = true;
+    }
+    // The file and the reflection outside the lock: the game's thread takes it for every shader it sets. A failure leaves
+    // nothing in the cache, so when the game sets the program shader_for reports it (and dumps it).
+    std::string bytes;
+    if (!read_whole(dir + hash + ".spv", bytes) || bytes.size() % 4 || bytes.empty()) return nullptr;
+    std::vector<uint32_t> words(bytes.size() / 4);
+    std::memcpy(words.data(), bytes.data(), bytes.size());
+    auto info = std::make_unique<ShaderInfo>();
+    std::string error;
+    if (!reflect_spirv(words.data(), words.size(), info->refl, &error)) return nullptr;
+    if (has_record) {
+        std::vector<HarnessResource> list;
+        if (!parse_harness_resources(record, list) || !apply_harness(info->refl, list)) return nullptr;
+    }
+    info->hash = hash;
+    info->stage = info->refl.stage;
+    info->spirv = std::move(words);
+    info->prebuilt = true;
+    info->dynamic_uniforms = dynamic_uniform_bindings(info.get());
+    info->written_storage = written_storage_bindings(info.get());
+    info->masks_known = true;
+    std::lock_guard lk(k.lock);
+    std::unique_ptr<ShaderInfo>& slot = k.by_hash[hash];
+    if (!slot) slot = std::move(info);  // the game may have loaded it while this one was being made: then it stays
+    return slot.get();
 }
 
 const ShaderInfo* shader_for(uint64_t code_host, uint64_t control) {
@@ -255,16 +306,25 @@ const ShaderInfo* shader_for(uint64_t code_host, uint64_t control) {
 
     Cache& k = cache();
     std::lock_guard lk(k.lock);
-    if (auto it = k.by_hash.find(hash); it != k.by_hash.end()) return it->second.get();
-    std::string dir = plat::data_root() + "/spirv/";
-    if (!k.resources_loaded) {
-        k.resources_loaded = true;
-        std::string text;
-        if (read_whole(dir + "results.tsv", text))
-            log("nvn: %zu shader records from %sresults.tsv", parse_results_tsv(text, k.resources), dir.c_str());
-        else
-            log("nvn: no %sresults.tsv: storage buffers of translated shaders cannot be bound", dir.c_str());
+    if (auto it = k.by_hash.find(hash); it != k.by_hash.end()) {
+        ShaderInfo* have = it->second.get();
+        if (have && have->prebuilt) {  // made early by the warm-up from the .spv: the game's side goes in, same object
+            const ShaderControl& c2 = c;
+            if (c2.const_size && uint64_t(c2.const_offset) + c2.const_size > c2.code_size) {
+                log("nvn: shader %s: constant data outside the code block", hash.c_str());
+                return nullptr;
+            }
+            have->control = c2;
+            if (c2.const_size) have->constants.assign(code + c2.const_offset, code + c2.const_offset + c2.const_size);
+            if (have->stage == ShaderStage::Compute)
+                for (int i = 0; i < 3; i++) have->local_size[i] = std::max<uint32_t>(1, c2.local_size[i]);
+            have->prebuilt = false;
+        }
+        return have;
     }
+    GamePhase phase_scope("shader load (spv file + reflection), under the cache lock");
+    std::string dir = plat::data_root() + "/spirv/";
+    load_results_once(k, dir);
     std::unique_ptr<ShaderInfo>& slot = k.by_hash[hash];
     std::string bytes;
     if (!read_whole(dir + hash + ".spv", bytes) || bytes.size() % 4 || bytes.empty()) {
@@ -298,6 +358,17 @@ const ShaderInfo* shader_for(uint64_t code_host, uint64_t control) {
         log("nvn: shader %s %s: %zu bindings, %zu inputs, %zu outputs, c[1] %u bytes", hash.c_str(),
             stage_name(info->stage), info->refl.bindings.size(), info->refl.inputs.size(), info->refl.outputs.size(),
             uint32_t(info->constants.size()));
+    {  // tools/shinobi_shaders.py lists the hashes the translator warned about (an unresolved bindless handle samples nothing)
+        static std::string warned;
+        static bool warned_read = false;
+        if (!warned_read) {
+            warned_read = true;
+            read_whole(dir + "warnings.txt", warned);
+        }
+        if (warned.find(hash) != std::string::npos)
+            log("nvn: shader %s %s was translated with a warning (unresolved bindless handle)", hash.c_str(),
+                stage_name(info->stage));
+    }
     info->dynamic_uniforms = dynamic_uniform_bindings(info.get());
     info->written_storage = written_storage_bindings(info.get());
     info->masks_known = true;

@@ -269,6 +269,14 @@ std::unique_lock<std::recursive_mutex> reinit_guard() {
     return wait ? std::unique_lock<std::recursive_mutex>(gpu_lock()) : std::unique_lock<std::recursive_mutex>();
 }
 
+// The texture at `guest` stops being the guest's (finalized or re-initialized): its image loses a live owner, so a
+// later texture over the same memory gets an image of its own (nvn_image.cpp). Under objects_lock, before the object
+// moves (keep_for_slots).
+void retire_texture_image(uint64_t guest) {
+    auto o = objects().find(guest);
+    if (auto* t = o == objects().end() ? nullptr : dynamic_cast<Texture*>(o->second.get())) texture_image_retired(*t);
+}
+
 void TextureInitialize(CPU& c) {  // NVNboolean (NVNtexture*, const NVNtextureBuilder*)
     auto guard = reinit_guard();
     uint64_t guest = c.x[0], builder = c.x[1];
@@ -283,6 +291,7 @@ void TextureInitialize(CPU& c) {  // NVNboolean (NVNtexture*, const NVNtextureBu
     std::unique_ptr<Texture> fresh = old ? nullptr : std::make_unique<Texture>();
     if (old) {
         std::lock_guard lk(objects_lock());
+        retire_texture_image(guest);
         keep_for_slots(guest);
         hand_image_to_snapshots(guest);
     }
@@ -338,6 +347,7 @@ void TextureInitialize(CPU& c) {  // NVNboolean (NVNtexture*, const NVNtextureBu
     if (!old) {
         std::lock_guard lk(objects_lock());
         note_replaced(guest);
+        retire_texture_image(guest);
         keep_for_slots(guest);
         hand_image_to_snapshots(guest);
         pool_textures()[t.pool].insert(guest);
@@ -429,6 +439,7 @@ void TextureFinalize(CPU& c) {
     {
         std::lock_guard lk(objects_lock());
         note_replaced(guest);  // a replay in flight keeps resolving it (#55)
+        retire_texture_image(guest);
         hand_image_to_snapshots(guest);
         uint64_t kept = keep_for_slots(guest);
         for (auto& [pool, set] : pool_textures()) set.erase(guest);
@@ -581,7 +592,7 @@ void write_texels(CPU& c, uint64_t row_stride, uint64_t image_stride) {
     if (n == 1 || n == 100 || n == 1000)
         log("nvn: WriteTexels #%llu into %llx (%ux%u fmt %#x): %ux%ux%u at %u,%u,%u level %u", (unsigned long long)n,
             (unsigned long long)c.x[0], t->width, t->height, t->format, w.w, w.h, w.d, w.x, w.y, w.z, w.level);
-    t->writes.push_back(std::move(w));
+    t->push_write(std::move(w));
     t->has_writes.store(true, std::memory_order_release);
 }
 

@@ -119,12 +119,37 @@ void MountRom(CPU& c) {
     c.x[0] = kOk;
 }
 
+}  // namespace
+
+// The save's folder. Android: the app's own Android/data/<package>/files/save, the same for every data folder the
+// player picks, so the Station-Z cloud save (its SAVE_DIR is fixed in the manifest) finds it; a save in
+// <data folder>/user/save from before is copied there once. Elsewhere <data folder>/user/save.
+std::string save_root() {
+    static const std::string root = [] {
+        fs::path old = data_root() / "user" / "save";
+        std::string own = plat::app_files_dir();
+        if (own.empty()) return utf8(old);
+        fs::path s = fs::u8path(own) / "save";
+        std::error_code ec;
+        if (!fs::exists(s, ec) && fs::exists(old, ec)) {
+            fs::create_directories(s, ec);
+            fs::copy(old, s, fs::copy_options::recursive, ec);
+            log("fs: save copied from %s to %s (%s)", utf8(old).c_str(), utf8(s).c_str(), ec ? ec.message().c_str() : "ok");
+        }
+        fs::create_directories(s, ec);
+        return utf8(s);
+    }();
+    return root;
+}
+
+namespace {
+
 void EnsureSaveData(CPU& c) { c.x[0] = kOk; }
 
 void MountSaveData(CPU& c) {
     std::lock_guard lk(g_fs);
     std::string name = cstr(c.x[0]);
-    mount(name, data_root() / "user" / "save");
+    mount(name, fs::u8path(save_root()));
     c.x[0] = kOk;
 }
 
@@ -302,6 +327,7 @@ void GetFileSize(CPU& c) {  // (s64* out, FileHandle)
 
 uint64_t read_at(const File& file, int64_t off, uint64_t buf, uint64_t size) {
     uint64_t t0 = plat::monotonic_ns();
+    plat::write_watch_touch(buf, size);  // a watched page would fail the read (EFAULT): write_watch.cpp
     uint64_t n = plat::read_at(file.f, off, reinterpret_cast<void*>(buf), size);
     uint64_t ms = (plat::monotonic_ns() - t0) / 1'000'000;
     if (g_trace) log("fs: read %s at %lld size %llu -> %llu", file.path.c_str(), (long long)off, (unsigned long long)size,

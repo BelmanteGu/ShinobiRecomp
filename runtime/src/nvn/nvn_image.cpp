@@ -1,5 +1,6 @@
 // The VkImage behind an NVN texture, and its layout transitions (split from nvn_vk.cpp). Under the GPU lock.
 #include <algorithm>
+#include <nx/game.h>
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -88,6 +89,18 @@ bool texture_gpu_rendered(const Texture& t) {
     return live && live->rendered;
 }
 
+// A live texture's image counts it as an owner (once). Host keys (a finalized texture kept for its pool slots, a pool
+// snapshot: 0xE000... and up, nvn_objects.cpp) are not the guest's live textures.
+void count_live_owner(uint64_t guest, Texture& t) {
+    if (!t.image || guest >= 0xE000000000000000ull || t.retired.load()) return;
+    if (!t.image_counted.exchange(true)) t.image->live_textures++;
+}
+
+void texture_image_retired(Texture& t) {  // under objects_lock (TextureFinalize, TextureInitialize)
+    t.retired = true;
+    if (t.image_counted.exchange(false) && t.image) t.image->live_textures--;
+}
+
 GpuImage* image_of(uint64_t guest) {
     Texture* t = get<Texture>(guest);
     if (!t) return nullptr;
@@ -103,15 +116,27 @@ GpuImage* image_of(uint64_t guest) {
     // An R8 image widened for alpha-from-red keeps its own.
     static const bool old_rule = std::getenv("NX_SHARE_NO_POOL_SWIZZLE") != nullptr;  // bisecting
     bool widened = t->format == 0x1 && t->pool_swizzle == 0x02010101u;
+    // Only the image of a texture still live, or one the GPU rendered: a finalized texture's image outlives it (the
+    // grave, the deferred objects) and was uploaded from what its memory held then. Castlevania frees a texture and
+    // loads the next one of the same size and format into the same pool memory (the HUD's spell card: the spell icon
+    // atlas over a "NEW POTION" texture of the menus); shared, the new texture was never uploaded and sampled the old
+    // one: a white card (the mask under it), on the Galaxy A32 only some runs (2026-12-03). NX_SHARE_DEAD_IMAGES=1: as
+    // before (bisecting).
+    static const bool share_dead = std::getenv("NX_SHARE_DEAD_IMAGES") != nullptr;
     if (share && t->memory && (old_rule ? t->pool_swizzle == 0 : !widened))
         if (auto it = g_live_images.find(key); it != g_live_images.end())
-            if (auto shared = it->second.lock(); shared && shared->image && !shared->alpha_from_r) {
+            if (auto shared = it->second.lock(); shared && shared->image && !shared->alpha_from_r &&
+                                                 (share_dead || shared->rendered || shared->live_textures.load() > 0)) {
                 static uint64_t shares = 0;
                 if (++shares % 1000 == 1) log("nvn/vk: %llu textures shared an image with another", (unsigned long long)shares);
                 t->image = shared;
+                count_live_owner(guest, *t);
                 return shared.get();
             }
-    if ((t->image = reuse_image(*t))) return t->image.get();
+    if ((t->image = reuse_image(*t))) {
+        count_live_owner(guest, *t);
+        return t->image.get();
+    }
     auto img = std::make_shared<GpuImage>();
     img->format = bc_host_decode(t->format) ? bc_decoded_format(t->format) : vk_format(t->format);  // nvn_bc.cpp
     img->nvn_format = t->format;
@@ -194,7 +219,14 @@ GpuImage* image_of(uint64_t guest) {
     {
         VkFormatProperties fp{};
         p_vkGetPhysicalDeviceFormatProperties(vk_physical(), ci.format, &fp);
-        img->storage = !compressed && !aspect && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
+        // NX_IMAGE_STORAGE=0: no STORAGE usage (an experiment for Mali's framebuffer compression, AFBC). Not the
+        // default: the A32 ran no faster. (The HUD's tarot card drew white in that run, but that was the shared image of
+        // a dead texture, image_of above, which some runs hit and some not.)
+        static const bool storage_ok = [] {
+            const char* e = std::getenv("NX_IMAGE_STORAGE");
+            return !(e && e[0] == '0');
+        }();
+        img->storage = storage_ok && !compressed && !aspect && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
         if (img->storage) ci.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     }
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -224,6 +256,7 @@ GpuImage* image_of(uint64_t guest) {
             (unsigned long long)created, (unsigned long long)guest, (unsigned long long)t->memory,
             img->width, img->height, img->layers, img->levels, t->target, t->format, int(img->format));
     t->image = img;
+    count_live_owner(guest, *t);
     if (t->memory) g_live_images[key] = img;
     return img.get();
 }

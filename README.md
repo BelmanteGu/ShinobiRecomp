@@ -8,7 +8,26 @@ Switch's graphics API (NVN) is implemented on Vulkan. No emulator.
 > **No game files are included or ever committed.** You need your own legally dumped copy. Everything derived from
 > the game stays in `private/` (gitignored).
 
-Status: **M0 bootstrap** (see [docs/ROADMAP.md](docs/ROADMAP.md)).
+Status: **0.1.0, playable on Android** (native ARM64; checked on a Galaxy A32): ultrawide, touch controls and
+gamepads, Station-Z achievements and cloud saves, cutscenes. See [docs/PROGRESS.md](docs/PROGRESS.md).
+
+## Playing on Android
+
+You need an arm64 Android phone with Vulkan, about **8 GB free**, and these files from **your own** Switch:
+
+| File | Title ID | Version |
+|------|----------|---------|
+| The base game NSP | `010046701B488000` | `v0` |
+| The update NSP | `010046701B488800` | **`v262144`** (exactly this one: the port's hooks are for this build) |
+| `prod.keys` (and `title.keys` if you have it) | | from the same console |
+
+1. Install the APK from the [releases](https://github.com/BelmanteGu/ShinobiRecomp/releases) and open it.
+2. **Arquivos do jogo -> Importar o jogo (NSP + keys)**: choose the base game, the update and `prod.keys`
+   (`title.keys` is optional), then **Importar**. Everything is converted on the phone (a few minutes); nothing is sent
+   anywhere. Another update version is refused with a message saying which one is needed.
+3. **Jogar**.
+
+The APK carries the shaders, the achievement list and its icons; the game data comes only from your files.
 
 ## Documentation
 

@@ -45,6 +45,7 @@ bool enabled() {
 
 void run() {
     plat::set_thread_name("nvn replay");
+    plat::note_role_thread(0);  // the profiler samples it too (kernel_watch.cpp)
     for (;;) {
         std::pair<uint64_t, std::function<void()>> job;
         {

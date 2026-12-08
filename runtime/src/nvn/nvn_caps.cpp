@@ -12,6 +12,100 @@ namespace nx::nvn {
 
 using namespace nx::vk;
 
+namespace {
+DeviceLimits g_limits;
+
+std::string subgroup_names(VkSubgroupFeatureFlags f) {
+    static const std::pair<VkSubgroupFeatureFlagBits, const char*> names[] = {
+        {VK_SUBGROUP_FEATURE_BASIC_BIT, "basic"},     {VK_SUBGROUP_FEATURE_VOTE_BIT, "vote"},
+        {VK_SUBGROUP_FEATURE_ARITHMETIC_BIT, "arith"}, {VK_SUBGROUP_FEATURE_BALLOT_BIT, "ballot"},
+        {VK_SUBGROUP_FEATURE_SHUFFLE_BIT, "shuffle"}, {VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT, "shuffle-rel"},
+        {VK_SUBGROUP_FEATURE_CLUSTERED_BIT, "clustered"}, {VK_SUBGROUP_FEATURE_QUAD_BIT, "quad"},
+    };
+    std::string out;
+    for (auto& [bit, name] : names)
+        if (f & bit) out += (out.empty() ? "" : " ") + std::string(name);
+    return out.empty() ? "none" : out;
+}
+}  // namespace
+
+const DeviceLimits& device_limits() { return g_limits; }
+
+// The limits the shaders and the descriptor code lean on, and the subgroup support the 253 shaders that shuffle need
+// (the 5,149 that only declared the capability are stripped, nvn_spirv_subgroup.cpp). Logged with a warning where the
+// device is below what the code assumes: the log of a phone that cannot run the game then says why.
+void read_device_limits(VkPhysicalDevice physical) {
+    VkPhysicalDeviceSubgroupProperties sg{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+    VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    p2.pNext = &sg;
+    VkPhysicalDeviceProperties props{};
+    if (p_vkGetPhysicalDeviceProperties2) {  // 1.1 core; null on a 1.0 instance
+        p_vkGetPhysicalDeviceProperties2(physical, &p2);
+        props = p2.properties;
+        g_limits.subgroup_size = sg.subgroupSize;
+        g_limits.subgroup_stages = sg.supportedStages;
+        g_limits.subgroup_ops = sg.supportedOperations;
+        g_limits.subgroup_known = true;
+    } else {
+        p_vkGetPhysicalDeviceProperties(physical, &props);
+    }
+    const VkPhysicalDeviceLimits& l = props.limits;
+    g_limits.max_uniform_range = l.maxUniformBufferRange;
+    g_limits.max_storage_range = l.maxStorageBufferRange;
+    g_limits.per_stage_uniform = l.maxPerStageDescriptorUniformBuffers;
+    g_limits.per_stage_storage = l.maxPerStageDescriptorStorageBuffers;
+    g_limits.per_stage_sampled = l.maxPerStageDescriptorSampledImages;
+    g_limits.per_stage_samplers = l.maxPerStageDescriptorSamplers;
+    g_limits.per_stage_storage_images = l.maxPerStageDescriptorStorageImages;
+    g_limits.shared_memory = l.maxComputeSharedMemorySize;
+    log("nvn/vk: limits: uniform range %u, storage range %u, per stage: %u uniform %u storage %u sampled images %u samplers "
+        "%u storage images, compute shared memory %u, bound sets %u, colour attachments %u, vertex bindings %u",
+        l.maxUniformBufferRange, l.maxStorageBufferRange, l.maxPerStageDescriptorUniformBuffers,
+        l.maxPerStageDescriptorStorageBuffers, l.maxPerStageDescriptorSampledImages, l.maxPerStageDescriptorSamplers,
+        l.maxPerStageDescriptorStorageImages, l.maxComputeSharedMemorySize, l.maxBoundDescriptorSets,
+        l.maxColorAttachments, l.maxVertexInputBindings);
+    if (g_limits.subgroup_known) {
+        std::string stages;
+        if (sg.supportedStages & VK_SHADER_STAGE_VERTEX_BIT) stages += " vertex";
+        if (sg.supportedStages & VK_SHADER_STAGE_FRAGMENT_BIT) stages += " fragment";
+        if (sg.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) stages += " compute";
+        log("nvn/vk: subgroup: size %u, stages%s, operations: %s", sg.subgroupSize, stages.empty() ? " none" : stages.c_str(),
+            subgroup_names(sg.supportedOperations).c_str());
+        if (!(sg.supportedStages & VK_SHADER_STAGE_FRAGMENT_BIT) || !(sg.supportedOperations & VK_SUBGROUP_FEATURE_SHUFFLE_BIT))
+            log("nvn/vk: WARNING: the device runs no subgroup shuffle in the fragment stage: the 253 fragment shaders that "
+                "shuffle (derivative tricks) may fail to compile; their pipelines are skipped");
+    }
+    // What the code does: a 64 KB range for the banks a shader indexes (nvn_sets.cpp), 32 KB of shared memory for
+    // compute (nvn_spirv_patch.cpp), four descriptor sets, 16 vertex streams and attributes, up to 8 colour targets.
+    if (l.maxUniformBufferRange < 0x10000)
+        log("nvn/vk: WARNING: uniform range %u is below the 64 KB the indexed banks need: ranges are clamped, reads past "
+            "it are out of bounds", l.maxUniformBufferRange);
+    if (l.maxComputeSharedMemorySize < 32768)
+        log("nvn/vk: WARNING: compute shared memory %u is below the 32 KB the compute shaders declare", l.maxComputeSharedMemorySize);
+    if (l.maxBoundDescriptorSets < 4) log("nvn/vk: WARNING: only %u descriptor sets (the layouts use 4)", l.maxBoundDescriptorSets);
+    if (l.maxVertexInputBindings < 16 || l.maxVertexInputAttributes < 16)
+        log("nvn/vk: WARNING: %u vertex bindings and %u attributes (the pipelines use up to 16 of each)", l.maxVertexInputBindings,
+            l.maxVertexInputAttributes);
+    if (l.maxColorAttachments < 8) log("nvn/vk: WARNING: %u colour attachments (up to 8 are used)", l.maxColorAttachments);
+}
+
+void note_stage_descriptors(const char* shader, uint32_t uniform, uint32_t storage, uint32_t sampled, uint32_t samplers,
+                            uint32_t storage_images) {
+    static bool warned[5] = {};
+    struct Check { const char* what; uint32_t used, limit; };
+    const Check checks[5] = {{"uniform buffers", uniform, g_limits.per_stage_uniform},
+                             {"storage buffers", storage, g_limits.per_stage_storage},
+                             {"sampled images", sampled, g_limits.per_stage_sampled},
+                             {"samplers", samplers, g_limits.per_stage_samplers},
+                             {"storage images", storage_images, g_limits.per_stage_storage_images}};
+    for (int k = 0; k < 5; k++)
+        if (checks[k].used > checks[k].limit && !warned[k]) {
+            warned[k] = true;
+            log("nvn/vk: WARNING: shader %s has %u %s in one stage, the device allows %u: its pipeline cannot be made", shader,
+                checks[k].used, checks[k].what, checks[k].limit);
+        }
+}
+
 void log_device_caps(VkPhysicalDevice physical, const std::vector<VkExtensionProperties>& extensions) {
     static const char* const wanted[] = {
         "VK_KHR_push_descriptor",          "VK_EXT_descriptor_buffer",        "VK_KHR_descriptor_update_template",

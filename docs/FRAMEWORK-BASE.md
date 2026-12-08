@@ -16,6 +16,9 @@ Switch, NVN on Vulkan. Game-specific code is only `games/shinobi/`.
 | `kernel.cpp`: svc 0x32/0x33 | thread activity and context: success and a zeroed context, never stale stack |
 | `hle_audio.cpp`: `OpenAudioOut` | Unity opens its output by name |
 | `games/shinobi/debug_hooks.cpp` | `getenv` tracing (`NX_TRACE_GETENV`) and a `WaitSystemEvent` that tolerates finalized events |
+| `runtime/src/hle_opus.cpp` | the SDK's hardware Opus decoder service: right sizes, silent PCM |
+| `kernel.cpp` stop-the-world | `svcSetThreadActivity` really pauses guest threads (SIGUSR2 + `HostScope`) |
+| `games/shinobi/gc_hook.cpp`, `video_stub.cpp` | GC neutralised (collections abandoned, not incremental); movie extractor stub |
 | Debug switches | `NX_TRACE_UNHANDLED` (backtrace of unhandled svc / Break), `NX_DUMP_ADDR`, `NX_WATCH_BYTE`, `NX_TRACE_DECOMMIT` |
 
 ## Build steps (macOS, Apple Silicon, headless)
@@ -25,13 +28,17 @@ python3 -m venv private/venv && private/venv/bin/pip install capstone lz4 unicor
 # NSOs come from the importer (docs/SHINOBI-DUMP.md): private/shinobi/exefs/{main,sdk,subsdk0} -> private/shinobi/nso/
 PY=private/venv/bin/python
 $PY -m recomp private/shinobi/nso/sdk  private/shinobi/gen/sdk  --name sdk  --base 0x4010000000 --landing-pads
-$PY -m recomp private/shinobi/nso/main private/shinobi/gen/main --name main --base 0x4000000000 --landing-pads
+# main needs the two hooks of games/shinobi/gc_hook.cpp (GC_stopped_mark, "is the collector incremental?"):
+NX_HOOKS=0xa0a710,0x979400 $PY -m recomp private/shinobi/nso/main private/shinobi/gen/main --name main --base 0x4000000000 --landing-pads
 cmake -S . -B private/shinobi/build -G Ninja -DNX_GAME=shinobi -DCMAKE_BUILD_TYPE=Release
 ninja -C private/shinobi/build shinobi
 NX_HEADLESS=1 NX_MUTE=1 NX_LOG=private/shinobi/nx.log private/shinobi/build/shinobi
 ```
 
-Run with `NX_HEADLESS=1 NX_MUTE=1` always (no window, no sound).
+Or in one go: `tools/shinobi_setup.sh` (import, nso, gen, build).
+
+Run with `NX_HEADLESS=1 NX_MUTE=1` always (no window, no sound). Scripted input and frame capture:
+`NX_INPUT_SCRIPT="30:A:0.3;36:A:0.3" NX_DUMP_FRAMES=240` (frames land in `private/shinobi/frames/`).
 
 ## Shader translation
 

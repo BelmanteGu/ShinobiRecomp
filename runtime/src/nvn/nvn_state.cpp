@@ -11,10 +11,12 @@
 //   DrawElementsBaseVertex(..., baseVertex)         DrawElementsInstanced(..., baseVertex, baseInstance, instances)
 //   DrawArraysInstanced(cmd, mode, first, count, baseInstance, instances)
 // Shader stages are numbered 0 vertex, 1 fragment (the pairs the game binds), 5 compute.
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -179,101 +181,286 @@ void CopyBufferToBuffer(CPU& c) {
 
 // ---- state objects ------------------------------------------------------------------------------------------------
 
-void BindVertexAttribState(CPU& c) {
-    uint32_t n = std::min<uint32_t>(uint32_t(c.x[1]), 32);
-    std::vector<VertexAttrib> v(n);
-    uint64_t tmp = scratch(c, 16);
-    for (uint32_t k = 0; k < n; k++) {
-        uint64_t state = c.x[2] + 4 * k;
-        driver(c, "nvnVertexAttribStateGetFormat", {state, tmp, tmp + 8});
-        v[k].format = ld<uint32_t>(tmp);
-        v[k].offset = uint32_t(ld<uint64_t>(tmp + 8));
-        v[k].stream = uint32_t(driver(c, "nvnVertexAttribStateGetStreamIndex", {state}));
+// The state objects below are decoded through the driver's getters: one guest call plus a name lookup per field, 2 per
+// vertex attribute, 8 for the channel mask, 10 for the color state... and Unity binds the same few objects over and over.
+// On the S23 the render thread spent ~21% of its time there (real_proc, malloc/free, the lookup mutex whose unlock became a
+// futex wake: simpleperf report, docs/castlevania/studies/il2cpp-names-1810.md). A decoded state depends only on the
+// object's bytes (the getters are pure reads), so the result is memoized by content, per thread, without locks.
+// The blob size is calibrated once from the driver itself (SetDefaults writes the whole object); if that fails the
+// memo is off and nothing changes. NX_STATE_MEMO=0 turns it off; NX_STATE_MEMO_CHECK=1 decodes again on every hit and
+// logs any difference (a wrong size or a getter that is not pure would show there).
+
+bool memo_enabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("NX_STATE_MEMO");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+
+// NX_STATE_TIME=1: time spent in the Bind*State functions (all threads), logged per 60 presents (state_time_log). With
+// NX_STATE_MEMO=0 and 1 on the same build it measures what the memo saves.
+std::atomic<uint64_t> g_state_ns{0}, g_state_calls{0};
+struct StateTimer {
+    uint64_t t0 = 0;
+    static bool on() {
+        static const bool v = std::getenv("NX_STATE_TIME") != nullptr;
+        return v;
     }
-    for (auto& a : v) log_state("attrib", a);
+    StateTimer() {
+        if (on()) t0 = plat::monotonic_ns();
+    }
+    ~StateTimer() {
+        if (t0) g_state_ns += plat::monotonic_ns() - t0, g_state_calls++;
+    }
+};
+
+bool memo_check() {
+    static const bool on = std::getenv("NX_STATE_MEMO_CHECK") != nullptr;
+    return on;
+}
+
+// Bytes of an NVN state object, from the driver's own SetDefaults on a canary-filled buffer (two canaries, so a byte
+// whose default equals one of them is still seen). 0: unknown (memo off for that type).
+size_t calibrated_size(CPU& c, const char* defaults_fn) {
+    uint64_t fn = real_proc(c, defaults_fn);
+    if (!fn) return 0;
+    uint64_t buf = scratch(c, 16) + 512;  // the thread's scratch page; the getters' tmp uses its first 16 bytes
+    size_t extent = 0;
+    for (uint8_t canary : {uint8_t(0xA5), uint8_t(0x5A)}) {
+        std::memset(reinterpret_cast<void*>(buf), canary, 128);
+        guest_call(c, fn, {buf});
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(buf);
+        for (size_t k = 128; k-- > 0;)
+            if (p[k] != canary) {
+                extent = std::max(extent, k + 1);
+                break;
+            }
+    }
+    log("nvn: state object size from %s: %zu bytes", defaults_fn, extent);
+    return extent > 0 && extent <= 64 ? extent : 0;
+}
+
+// One decoded state (or a run of them, for the vertex arrays) per slot, direct mapped by a hash of the bytes.
+template <class Info, size_t MaxKey>
+struct Memo {
+    struct Slot {
+        uint8_t key[MaxKey];
+        uint32_t len = 0;
+        Info info;
+    };
+    static constexpr size_t kSlots = 128;
+    Slot slot[kSlots];
+    static size_t index(const uint8_t* p, size_t n) {
+        uint64_t h = 1469598103934665603ull;
+        for (size_t k = 0; k < n; k++) h = (h ^ p[k]) * 1099511628211ull;
+        return size_t((h ^ (h >> 29)) % kSlots);
+    }
+    const Info* find(const uint8_t* p, size_t n) const {
+        const Slot& s = slot[index(p, n)];
+        return s.len == n && std::memcmp(s.key, p, n) == 0 ? &s.info : nullptr;
+    }
+    void put(const uint8_t* p, size_t n, const Info& info) {
+        Slot& s = slot[index(p, n)];
+        std::memcpy(s.key, p, n);
+        s.len = uint32_t(n);
+        s.info = info;
+    }
+};
+
+// Decode `out` from the object at `state` (n bytes, `decode` fills it through the driver) or take it from the memo.
+template <class Info, size_t MaxKey, class Decode>
+void memo_decode(Memo<Info, MaxKey>& m, uint64_t state, size_t n, Info& out, Decode decode) {
+    const uint8_t* key = reinterpret_cast<const uint8_t*>(state);
+    bool usable = memo_enabled() && key && n > 0 && n <= MaxKey;
+    if (usable) {
+        if (const Info* hit = m.find(key, n)) {
+            out = *hit;
+            if (memo_check()) {
+                Info cached = out;
+                decode();
+                static std::atomic<uint64_t> checked{0};
+                uint64_t k = ++checked;
+                if (k == 1 || k == 1000 || k == 100000 || k == 1000000) log("nvn: state memo check: %llu hits verified", (unsigned long long)k);
+                static std::atomic<int> reported{0};
+                if (std::memcmp(&cached, &out, sizeof out) != 0 && reported++ < 10)
+                    log("nvn: STATE MEMO MISMATCH (%zu-byte object): memoized and decoded results differ", n);
+            }
+            return;
+        }
+    }
+    decode();
+    if (usable) m.put(key, n, out);
+}
+
+// Calibrated sizes, once. 0: that type is not memoized.
+struct StateSizes {
+    size_t attrib, stream, blend, color, channel, depth, polygon, multisample;
+};
+const StateSizes& state_sizes(CPU& c) {
+    static const StateSizes s = [&] {
+        StateSizes z{};
+        if (!memo_enabled()) return z;
+        z.attrib = calibrated_size(c, "nvnVertexAttribStateSetDefaults");
+        z.stream = calibrated_size(c, "nvnVertexStreamStateSetDefaults");
+        z.blend = calibrated_size(c, "nvnBlendStateSetDefaults");
+        z.color = calibrated_size(c, "nvnColorStateSetDefaults");
+        z.channel = calibrated_size(c, "nvnChannelMaskStateSetDefaults");
+        z.depth = calibrated_size(c, "nvnDepthStencilStateSetDefaults");
+        z.polygon = calibrated_size(c, "nvnPolygonStateSetDefaults");
+        z.multisample = calibrated_size(c, "nvnMultisampleStateSetDefaults");
+        // The arrays are walked with these strides (4 and 8 bytes): a different size means the calibration is not
+        // trustworthy for them.
+        if (z.attrib != 4) z.attrib = 0;
+        if (z.stream != 8) z.stream = 0;
+        return z;
+    }();
+    return s;
+}
+
+struct AttribRun {
+    uint32_t n = 0;
+    VertexAttrib v[32];
+};
+struct StreamRun {
+    uint32_t n = 0;
+    VertexStream v[32];
+};
+
+void BindVertexAttribState(CPU& c) {
+    StateTimer timer_;
+    uint32_t n = std::min<uint32_t>(uint32_t(c.x[1]), 32);
+    static thread_local Memo<AttribRun, 32 * 4> memo;
+    AttribRun run;
+    memo_decode(memo, c.x[2], size_t(n) * state_sizes(c).attrib, run, [&] {
+        run.n = n;
+        uint64_t tmp = scratch(c, 16);
+        for (uint32_t k = 0; k < n; k++) {
+            uint64_t state = c.x[2] + 4 * k;
+            driver(c, "nvnVertexAttribStateGetFormat", {state, tmp, tmp + 8});
+            run.v[k].format = ld<uint32_t>(tmp);
+            run.v[k].offset = uint32_t(ld<uint64_t>(tmp + 8));
+            run.v[k].stream = uint32_t(driver(c, "nvnVertexAttribStateGetStreamIndex", {state}));
+        }
+    });
+    for (uint32_t k = 0; k < run.n; k++) log_state("attrib", run.v[k]);
     Cmd cmd{Cmd::BindVertexAttribs};
-    cmd.n = n;
-    record(c.x[0], cmd, v.data(), v.size() * sizeof(VertexAttrib));
+    cmd.n = run.n;
+    record(c.x[0], cmd, run.v, size_t(run.n) * sizeof(VertexAttrib));
 }
 
 void BindVertexStreamState(CPU& c) {
+    StateTimer timer_;
     uint32_t n = std::min<uint32_t>(uint32_t(c.x[1]), 32);
-    std::vector<VertexStream> v(n);
-    for (uint32_t k = 0; k < n; k++) {
-        uint64_t state = c.x[2] + 8 * k;
-        v[k].stride = uint32_t(driver(c, "nvnVertexStreamStateGetStride", {state}));
-        v[k].divisor = uint32_t(driver(c, "nvnVertexStreamStateGetDivisor", {state}));
-    }
+    static thread_local Memo<StreamRun, 32 * 8> memo;
+    StreamRun run;
+    memo_decode(memo, c.x[2], size_t(n) * state_sizes(c).stream, run, [&] {
+        run.n = n;
+        for (uint32_t k = 0; k < n; k++) {
+            uint64_t state = c.x[2] + 8 * k;
+            run.v[k].stride = uint32_t(driver(c, "nvnVertexStreamStateGetStride", {state}));
+            run.v[k].divisor = uint32_t(driver(c, "nvnVertexStreamStateGetDivisor", {state}));
+        }
+    });
     Cmd cmd{Cmd::BindVertexStreams};
-    cmd.n = n;
-    record(c.x[0], cmd, v.data(), v.size() * sizeof(VertexStream));
+    cmd.n = run.n;
+    record(c.x[0], cmd, run.v, size_t(run.n) * sizeof(VertexStream));
 }
 
 void BindBlendState(CPU& c) {
-    uint64_t state = c.x[1], tmp = scratch(c, 16);
+    StateTimer timer_;
+    uint64_t state = c.x[1];
+    static thread_local Memo<BlendTarget, 64> memo;
     BlendTarget b;
-    b.target = uint32_t(driver(c, "nvnBlendStateGetBlendTarget", {state}));
-    driver(c, "nvnBlendStateGetBlendFunc", {state, tmp, tmp + 4, tmp + 8, tmp + 12});
-    b.src_rgb = ld<uint32_t>(tmp), b.dst_rgb = ld<uint32_t>(tmp + 4);
-    b.src_a = ld<uint32_t>(tmp + 8), b.dst_a = ld<uint32_t>(tmp + 12);
-    driver(c, "nvnBlendStateGetBlendEquation", {state, tmp, tmp + 4});
-    b.eq_rgb = ld<uint32_t>(tmp), b.eq_a = ld<uint32_t>(tmp + 4);
+    memo_decode(memo, state, state_sizes(c).blend, b, [&] {
+        uint64_t tmp = scratch(c, 16);
+        std::memset(&b, 0, sizeof b);
+        b.target = uint32_t(driver(c, "nvnBlendStateGetBlendTarget", {state}));
+        driver(c, "nvnBlendStateGetBlendFunc", {state, tmp, tmp + 4, tmp + 8, tmp + 12});
+        b.src_rgb = ld<uint32_t>(tmp), b.dst_rgb = ld<uint32_t>(tmp + 4);
+        b.src_a = ld<uint32_t>(tmp + 8), b.dst_a = ld<uint32_t>(tmp + 12);
+        driver(c, "nvnBlendStateGetBlendEquation", {state, tmp, tmp + 4});
+        b.eq_rgb = ld<uint32_t>(tmp), b.eq_a = ld<uint32_t>(tmp + 4);
+    });
     Cmd cmd{Cmd::BindBlendState};
     log_state("blend", b);
     record(c.x[0], cmd, &b, sizeof b);
 }
 
 void BindColorState(CPU& c) {
+    StateTimer timer_;
     uint64_t state = c.x[1];
+    static thread_local Memo<ColorStateInfo, 64> memo;
     ColorStateInfo s;
-    for (uint32_t k = 0; k < 8; k++) s.blend_enable[k] = uint8_t(driver(c, "nvnColorStateGetBlendEnable", {state, k}) & 1);
-    s.alpha_test = uint32_t(driver(c, "nvnColorStateGetAlphaTest", {state}));
-    s.logic_op = uint32_t(driver(c, "nvnColorStateGetLogicOp", {state}));
+    memo_decode(memo, state, state_sizes(c).color, s, [&] {
+        std::memset(&s, 0, sizeof s);
+        for (uint32_t k = 0; k < 8; k++)
+            s.blend_enable[k] = uint8_t(driver(c, "nvnColorStateGetBlendEnable", {state, k}) & 1);
+        s.alpha_test = uint32_t(driver(c, "nvnColorStateGetAlphaTest", {state}));
+        s.logic_op = uint32_t(driver(c, "nvnColorStateGetLogicOp", {state}));
+    });
     Cmd cmd{Cmd::BindColorState};
     log_state("color", s);
     record(c.x[0], cmd, &s, sizeof s);
 }
 
 void BindChannelMaskState(CPU& c) {
-    uint64_t state = c.x[1], tmp = scratch(c, 16);
+    StateTimer timer_;
+    uint64_t state = c.x[1];
+    static thread_local Memo<ChannelMaskInfo, 64> memo;
     ChannelMaskInfo s;
-    for (uint32_t k = 0; k < 8; k++) {
-        // Four NVNboolean* outputs, one slot of 4 bytes each: slots 1 byte apart overlapped when the driver stores
-        // words, and draws lost channels (the title art came out green only).
-        for (int ch = 0; ch < 4; ch++) st<uint32_t>(tmp + 4 * ch, 0);
-        driver(c, "nvnChannelMaskStateGetChannelMask", {state, k, tmp, tmp + 4, tmp + 8, tmp + 12});
-        s.mask[k] = uint8_t((ld<uint8_t>(tmp) & 1) | (ld<uint8_t>(tmp + 4) & 1) << 1 | (ld<uint8_t>(tmp + 8) & 1) << 2 |
-                            (ld<uint8_t>(tmp + 12) & 1) << 3);
-    }
+    memo_decode(memo, state, state_sizes(c).channel, s, [&] {
+        uint64_t tmp = scratch(c, 16);
+        std::memset(&s, 0, sizeof s);
+        for (uint32_t k = 0; k < 8; k++) {
+            // Four NVNboolean* outputs, one slot of 4 bytes each: slots 1 byte apart overlapped when the driver stores
+            // words, and draws lost channels (the title art came out green only).
+            for (int ch = 0; ch < 4; ch++) st<uint32_t>(tmp + 4 * ch, 0);
+            driver(c, "nvnChannelMaskStateGetChannelMask", {state, k, tmp, tmp + 4, tmp + 8, tmp + 12});
+            s.mask[k] = uint8_t((ld<uint8_t>(tmp) & 1) | (ld<uint8_t>(tmp + 4) & 1) << 1 |
+                                (ld<uint8_t>(tmp + 8) & 1) << 2 | (ld<uint8_t>(tmp + 12) & 1) << 3);
+        }
+    });
     Cmd cmd{Cmd::BindChannelMaskState};
     record(c.x[0], cmd, &s, sizeof s);
 }
 
 void BindDepthStencilState(CPU& c) {
-    uint64_t state = c.x[1], tmp = scratch(c, 16);
+    StateTimer timer_;
+    uint64_t state = c.x[1];
+    static thread_local Memo<DepthStencilInfo, 64> memo;
     DepthStencilInfo s;
-    s.depth_test = uint8_t(driver(c, "nvnDepthStencilStateGetDepthTestEnable", {state}) & 1);
-    s.depth_write = uint8_t(driver(c, "nvnDepthStencilStateGetDepthWriteEnable", {state}) & 1);
-    s.depth_func = uint32_t(driver(c, "nvnDepthStencilStateGetDepthFunc", {state}));
-    s.stencil_test = uint8_t(driver(c, "nvnDepthStencilStateGetStencilTestEnable", {state}) & 1);
-    for (uint32_t face = 0; face < 2; face++) {  // NVNface: 1 front, 2 back
-        s.stencil_func[face] = uint32_t(driver(c, "nvnDepthStencilStateGetStencilFunc", {state, face + 1}));
-        driver(c, "nvnDepthStencilStateGetStencilOp", {state, face + 1, tmp, tmp + 4, tmp + 8});
-        s.stencil_fail[face] = ld<uint32_t>(tmp), s.depth_fail[face] = ld<uint32_t>(tmp + 4);
-        s.depth_pass[face] = ld<uint32_t>(tmp + 8);
-    }
+    memo_decode(memo, state, state_sizes(c).depth, s, [&] {
+        uint64_t tmp = scratch(c, 16);
+        std::memset(&s, 0, sizeof s);
+        s.depth_test = uint8_t(driver(c, "nvnDepthStencilStateGetDepthTestEnable", {state}) & 1);
+        s.depth_write = uint8_t(driver(c, "nvnDepthStencilStateGetDepthWriteEnable", {state}) & 1);
+        s.depth_func = uint32_t(driver(c, "nvnDepthStencilStateGetDepthFunc", {state}));
+        s.stencil_test = uint8_t(driver(c, "nvnDepthStencilStateGetStencilTestEnable", {state}) & 1);
+        for (uint32_t face = 0; face < 2; face++) {  // NVNface: 1 front, 2 back
+            s.stencil_func[face] = uint32_t(driver(c, "nvnDepthStencilStateGetStencilFunc", {state, face + 1}));
+            driver(c, "nvnDepthStencilStateGetStencilOp", {state, face + 1, tmp, tmp + 4, tmp + 8});
+            s.stencil_fail[face] = ld<uint32_t>(tmp), s.depth_fail[face] = ld<uint32_t>(tmp + 4);
+            s.depth_pass[face] = ld<uint32_t>(tmp + 8);
+        }
+    });
     Cmd cmd{Cmd::BindDepthStencilState};
     log_state("depth", s);
     record(c.x[0], cmd, &s, sizeof s);
 }
 
 void BindPolygonState(CPU& c) {
+    StateTimer timer_;
     uint64_t state = c.x[1];
+    static thread_local Memo<PolygonInfo, 64> memo;
     PolygonInfo s;
-    s.cull = uint32_t(driver(c, "nvnPolygonStateGetCullFace", {state}));
-    s.front = uint32_t(driver(c, "nvnPolygonStateGetFrontFace", {state}));
-    s.mode = uint32_t(driver(c, "nvnPolygonStateGetPolygonMode", {state}));
-    s.offset_enables = uint32_t(driver(c, "nvnPolygonStateGetPolygonOffsetEnables", {state}));
+    memo_decode(memo, state, state_sizes(c).polygon, s, [&] {
+        std::memset(&s, 0, sizeof s);
+        s.cull = uint32_t(driver(c, "nvnPolygonStateGetCullFace", {state}));
+        s.front = uint32_t(driver(c, "nvnPolygonStateGetFrontFace", {state}));
+        s.mode = uint32_t(driver(c, "nvnPolygonStateGetPolygonMode", {state}));
+        s.offset_enables = uint32_t(driver(c, "nvnPolygonStateGetPolygonOffsetEnables", {state}));
+    });
     Cmd cmd{Cmd::BindPolygonState};
     log_state("polygon", s);
     record(c.x[0], cmd, &s, sizeof s);
@@ -283,10 +470,17 @@ void BindPolygonState(CPU& c) {
 // sampled, so only alpha to coverage is decoded (through the driver's getter, like the other state objects); sample
 // counts, coverage modulation and the alpha-to-coverage dither are not.
 void BindMultisampleState(CPU& c) {
+    StateTimer timer_;
     uint64_t state = c.x[1];
+    static thread_local Memo<uint32_t, 64> memo;
+    uint32_t alpha_to_coverage = 0;
+    memo_decode(memo, state, state_sizes(c).multisample, alpha_to_coverage, [&] {
+        alpha_to_coverage = 0;
+        if (uint64_t fn = state ? real_proc(c, "nvnMultisampleStateGetAlphaToCoverageEnable") : 0)
+            alpha_to_coverage = uint32_t(guest_call(c, fn, {state}) & 1);
+    });
     Cmd cmd{Cmd::BindMultisampleState};
-    if (uint64_t fn = state ? real_proc(c, "nvnMultisampleStateGetAlphaToCoverageEnable") : 0)
-        cmd.n = uint32_t(guest_call(c, fn, {state}) & 1);
+    cmd.n = alpha_to_coverage;
     log_state("multisample", cmd.n);
     record(c.x[0], cmd);
 }
@@ -359,6 +553,13 @@ void GetCurrentTimestampInNanoseconds(CPU& c) { c.x[0] = plat::monotonic_ns(); }
 }  // namespace
 
 uint64_t recorded_draws() { return g_recorded_draws; }
+
+void state_time_log(uint64_t frames) {  // from the present log (nvn_vk.cpp); NX_STATE_TIME=1
+    if (!StateTimer::on()) return;
+    uint64_t ns = g_state_ns.exchange(0), calls = g_state_calls.exchange(0);
+    log("nvn state binds: %.3f ms/frame in %.0f calls/frame (%.0f ns per call)", ns / 1e6 / double(frames),
+        calls / double(frames), calls ? double(ns) / double(calls) : 0.0);
+}
 
 NX_HLE("nvnCommandBufferBindProgram", BindProgram);
 NX_HLE("nvnCommandBufferBindUniformBuffer", BindUniformBuffer);

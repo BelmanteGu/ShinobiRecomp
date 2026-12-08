@@ -67,11 +67,12 @@ VkRenderPass make_pass(const PassKey& k, uint32_t count) {
         a.format = VkFormat(k[8]);
         a.samples = VK_SAMPLE_COUNT_1_BIT;
         a.loadOp = k[18] ? VkAttachmentLoadOp(k[18] - 1) : VK_ATTACHMENT_LOAD_OP_LOAD;
-        a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        static const bool no_depth_store = std::getenv("NX_EXP_DEPTH_NO_STORE") != nullptr;  // measuring only: unsafe
+        a.storeOp = no_depth_store ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
         bool st = has_stencil(VkFormat(k[8]));
         a.stencilLoadOp = !st ? VK_ATTACHMENT_LOAD_OP_DONT_CARE
                               : k[19] ? VkAttachmentLoadOp(k[19] - 1) : VK_ATTACHMENT_LOAD_OP_LOAD;
-        a.stencilStoreOp = st ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        a.stencilStoreOp = st && !no_depth_store ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
         a.initialLayout = a.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
         dref = {n++, VK_IMAGE_LAYOUT_GENERAL};
         sp.pDepthStencilAttachment = &dref;
@@ -101,13 +102,16 @@ VkRenderPass pass_for(uint32_t count, const VkFormat* colors, VkFormat depth, co
 }  // namespace
 
 bool render_pass_objects() {
-    static const bool on = [] {
+    // On by NX_RENDER_PASS_OBJECTS=1, and always where there is no dynamic rendering (Vulkan 1.1 / 1.2 devices).
+    static int state = -1;  // decided at the first call after the device exists
+    if (state < 0) {
+        if (!vk_device()) return false;
         const char* e = std::getenv("NX_RENDER_PASS_OBJECTS");
-        bool v = e && e[0] == '1';
-        if (v) log("nvn/vk: render pass and framebuffer objects instead of dynamic rendering (NX_RENDER_PASS_OBJECTS)");
-        return v;
-    }();
-    return on;
+        bool asked = e && e[0] == '1';
+        state = asked || !dynamic_rendering_available();
+        if (state) log("nvn/vk: render pass and framebuffer objects instead of dynamic rendering (%s)", asked ? "NX_RENDER_PASS_OBJECTS" : "the device has no dynamic rendering");
+    }
+    return state != 0;
 }
 
 VkFormat unused_slot_format() { return render_pass_objects() ? VK_FORMAT_UNDEFINED : VK_FORMAT_R8G8B8A8_UNORM; }

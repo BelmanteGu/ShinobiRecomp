@@ -10,6 +10,7 @@
 #include "nvn_pipeline.h"
 #include "nvn_tiling.h"
 #include "platform.h"
+#include "phase.h"
 
 namespace nx::nvn {
 
@@ -102,6 +103,15 @@ bool staging_wanted(uint64_t size) {
     return always || !ring || frame_upload_used() + size > ring / 4 || size > ring / 8;
 }
 
+// Where a CPU-built upload is written (BC decoded on the CPU, a glyph atlas widened to RGBA8, R11G11B10F widened to
+// RGBA16F): the same rule as the plain copies below. A big one in the ring wraps it over its own earlier data in a
+// scene load, and the GPU then copies the texels a later upload wrote over (seen on the Xclipse 920, which has no BC:
+// BC3 backgrounds half right and half noise, different every run). NX_STAGING_RING=1: always the ring, as before.
+Upload cpu_built_upload(uint64_t size) {
+    if (size >= (1u << 20) && !std::getenv("NX_STAGING_RING") && staging_wanted(size)) return staging_alloc(size);
+    return upload_alloc(size, 16);
+}
+
 }  // namespace
 
 // NX_1D_IMAGES=1: NVN 1D textures as Vulkan 1D images again (they are 2D of height 1: Ryujinx samples 1D as 2D, G8).
@@ -125,6 +135,7 @@ void clear_image(VkCommandBuffer cb, GpuImage& img, bool magenta) {
 
 void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img) {
     img.uploaded = true;
+    ReplayPhase phase_scope("texture upload (staging + copy commands)");
     if (gpu_profile_on()) gpu_profile_mark(cb, "texture uploads");
     if (!t.memory || !t.storage_size) return;
     if (std::getenv("NX_TRACE_UPLOADS") && t.storage_size >= (1u << 20)) {
@@ -149,7 +160,7 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img) {
         const uint8_t* src = reinterpret_cast<const uint8_t*>(t.memory);
         uint64_t rows = uint64_t(img.height) * layers;
         if (uint64_t(t.stride) * rows > t.storage_size) rows = t.storage_size / t.stride;
-        Upload u = upload_alloc(rows * img.width * 4, 16);
+        Upload u = cpu_built_upload(rows * img.width * 4);
         for (uint64_t y = 0; y < rows; y++) {
             const uint8_t* s = src + y * t.stride;
             uint32_t* d = reinterpret_cast<uint32_t*>(u.ptr + y * img.width * 4);
@@ -185,7 +196,7 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img) {
             uint64_t n = rows * layers, have = std::min<uint64_t>(n, t.storage_size / t.stride);
             uint64_t texels = std::min<uint64_t>(img.width, t.stride / 4);
             staged = n * img.width * 8;
-            u = upload_alloc(staged, 16);
+            u = cpu_built_upload(staged);
             std::memset(u.ptr, 0, staged);
             for (uint64_t y = 0; y < have; y++) widen_r11g11b10(src + y * t.stride, u.ptr + y * img.width * 8, texels);
         } else {
@@ -210,7 +221,7 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img) {
         uint32_t tb = bc_decoded_bytes(t.format), slices = img.view_type == VK_IMAGE_VIEW_TYPE_3D ? layers : img.layers;
         uint64_t total = 0;
         for (const auto& l : levels) total += uint64_t(l.width) * l.height * slices * tb;
-        Upload u = upload_alloc(total, 16);
+        Upload u = cpu_built_upload(total);
         uint64_t at = 0;
         for (uint32_t k = 0; k < levels.size(); k++) {
             bc_decode(t.format, linear.data() + levels[k].offset, levels[k].width, levels[k].height, slices, u.ptr + at);
@@ -234,7 +245,7 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img) {
     uint64_t scale = widen ? 2 : 1;
     Upload u;
     if (widen) {
-        u = upload_alloc(linear.size() * 2, 16);
+        u = cpu_built_upload(linear.size() * 2);
         widen_r11g11b10(linear.data(), u.ptr, linear.size() / 4);
     } else if (linear.size() >= (1u << 20) && !std::getenv("NX_STAGING_RING") && staging_wanted(linear.size())) {
         // 1 MB and up: a staging buffer of its own, so a scene load cannot wrap the ring over itself (DEBUG-2 #72).

@@ -20,3 +20,4 @@ reference/*
 build/
 out/
 *.log
+__pycache__/

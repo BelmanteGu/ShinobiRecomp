@@ -92,7 +92,72 @@ void record(const PadState& p, double t) {
 
 }  // namespace
 
+// NX_LIVE=1 / step: buttons from a file while the game runs, for playing it from outside (adb on a phone, a script on
+// the PC). <data root>/live_input holds "<id> <items>", the items as NX_INPUT_SCRIPT's with their times counted from
+// when the file is read; a new id starts a new command (the file is overwritten, never deleted: on Android a file
+// written by adb is the shell's). NX_LIVE=step: once a command's last item ends, the thread reading the pad waits
+// for the next command (the game stands still while the player looks at the screen); <data root>/live_status says
+// "paused <id>" or "running <id>".
+void live_input(PadState& p) {
+    static const char* env = std::getenv("NX_LIVE");
+    if (!env || !env[0] || env[0] == '0') return;
+    static const bool step = std::strcmp(env, "step") == 0;
+    static const std::string path = data_root() + "/live_input", status = data_root() + "/live_status";
+    static std::vector<Press> cur;
+    static std::string last_id;
+    static double base = 0, end = -1, next_check = 0;
+    static const uint64_t t0 = monotonic_ns();
+    auto now = [] { return double(monotonic_ns() - t0) / 1e9; };
+    auto say = [&](const char* what) {
+        if (FILE* f = fopen_utf8(status, "w")) {
+            std::fprintf(f, "%s %s\n", what, last_id.c_str());
+            std::fclose(f);
+        }
+    };
+    auto load = [&]() -> bool {
+        FILE* f = fopen_utf8(path, "rb");
+        if (!f) return false;
+        char buf[8192];
+        size_t n = std::fread(buf, 1, sizeof buf - 1, f);
+        std::fclose(f);
+        buf[n] = 0;
+        std::string all(buf);
+        size_t sp = all.find_first_of(" \t");
+        if (sp == std::string::npos) return false;
+        std::string id = all.substr(0, sp);
+        if (id == last_id) return false;
+        last_id = id;
+        std::string items = all.substr(sp + 1);
+        while (!items.empty() && (items.back() == '\n' || items.back() == '\r' || items.back() == ' ')) items.pop_back();
+        cur = parse(items.c_str());
+        base = now();
+        end = base;
+        for (const Press& q : cur) end = std::max(end, base + q.at + q.hold);
+        say("running");
+        return true;
+    };
+    double t = now();
+    if (t >= next_check) next_check = t + 0.05, load();
+    if (step && end >= 0 && t > end + 0.05) {
+        say("paused");
+        while (!load()) sleep_ns(50'000'000);
+        t = now();
+    }
+    for (const Press& q : cur)
+        if (t >= base + q.at && t < base + q.at + q.hold) {
+            p.buttons |= q.bits;
+            if (q.lx) p.lx = q.lx;
+            if (q.ly) p.ly = q.ly;
+        }
+}
+
+void (*g_input_tick)() = nullptr;  // set_input_tick: debugging hooks run once per pad read (the game's thread)
+
+void set_input_tick(void (*fn)()) { g_input_tick = fn; }
+
 void input_script(PadState& p) {
+    live_input(p);
+    if (g_input_tick) g_input_tick();
     static const char* env = std::getenv("NX_INPUT_SCRIPT");
     static const bool recording = std::getenv("NX_INPUT_RECORD") != nullptr;
     if (!env && !recording) return;
