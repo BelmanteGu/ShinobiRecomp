@@ -15,7 +15,7 @@
         <provider android:authorities="com.stationz.testeoff.cloudsaves"/>
     </queries>
     <application
-        android:label="Shinobi (recomp)"
+        android:label="Shinobi"
         android:hasCode="true"
         android:icon="@mipmap/ic_launcher"
         android:largeHeap="true"

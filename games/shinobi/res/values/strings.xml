@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Shinobi (recomp)</string>
+    <string name="app_name">Shinobi</string>
     <string name="home_presents">PROJETO BELMANTE</string>
     <string name="home_title">SHINOBI\nART OF VENGEANCE</string>
     <string name="home_subtitle">Vulkan nativo · Android</string>
