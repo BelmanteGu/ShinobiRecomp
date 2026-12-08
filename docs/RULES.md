@@ -8,7 +8,7 @@ These rules apply to every contribution, human or AI. They are enforced by CI wh
 | 2 | **700 lines per file, maximum.** Applies to source, scripts and docs. Split by responsibility before reaching the cap. | `tools/check_line_limit.sh` in CI |
 | 3 | **Everything comes with a print.** Every PR shows evidence: a screenshot, a log excerpt or a captured output, stored in `docs/media/` and linked from the PR and from `docs/PROGRESS.md`. | PR template checklist |
 | 4 | **Everything lives on GitHub.** Work is pushed on a feature branch, never kept only locally. | branch protection (manual) |
-| 5 | **Branches:** `main` (stable) and `dev` (integration). Features branch off `dev` as `feature/<n>-<slug>`, merge into `dev` by PR, and `dev` merges into `main` by PR. No direct commits on `main` or `dev`. The single exception is the initial bootstrap commit. | review |
+| 5 | **Branches:** one branch, `main`, the released state. Releases are tags (`v<x.y.z>`) with their notes in `docs/releases/`. | review |
 | 6 | **Local checkout stays on `dev`** between tasks. | habit |
 | 7 | **No game content in git.** No NSP/XCI/NCA, keys, firmware, extracted assets, or code and shaders derived from the game. They live in `private/`, which is gitignored. | `.gitignore`, review |
 | 8 | **Reference repos are read-only.** They are cloned into `reference/` (gitignored) and are never edited there. Ideas are re-implemented in this repo, with credit in `docs/REFERENCES.md`. | `.gitignore` |

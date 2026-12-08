@@ -41,7 +41,7 @@ The APK carries the shaders, the achievement list and its icons; the game data c
 
 ## Branches
 
-`main` is stable, `dev` is where work lands. Features go `feature/<n>-<slug>` to `dev` by PR, and `dev` to `main` by PR.
+One branch: `main`, the released state. Releases are tags (`v0.1.0`), with their notes in `docs/releases/`.
 
 ## Quick start
 
